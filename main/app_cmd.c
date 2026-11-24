@@ -142,6 +142,7 @@ static void sit_command(const char *args)
 
 bool app_cmd_handle(char *line)
 {
+    if (!strncmp(line, "EXT ", 4)) return app_ext_command(line);
     if (!strncmp(line, "TOKEN ", 6)) {
         if (cmd_secret(line + 6, "dash", "token", "token", 16)) {
             app_notify_token_changed();

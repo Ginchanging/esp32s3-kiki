@@ -51,6 +51,7 @@ bool app_wifi_ps_on(void)
 
 static void on_net_status(const campus_net_status_t *s)
 {
+    app_ext_set_gateway(s->hotspot ? s->gateway : 0);
     static bool ps_applied;
     if (s->online && !ps_applied) { /* once per connection; campus_net restarts Wi-Fi on retries */
         app_wifi_ps_apply();
@@ -96,4 +97,5 @@ void app_main(void)
     xTaskCreatePinnedToCore(knob_task, "knob", 3072, NULL, 3, NULL, 1);
     xTaskCreatePinnedToCore(sensor_task, "sensor", 3072, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(sit_task, "sit", 3072, NULL, 2, NULL, 1);
+    xTaskCreatePinnedToCore(app_ext_task, "extension", 4096, NULL, 2, NULL, 0);
 }

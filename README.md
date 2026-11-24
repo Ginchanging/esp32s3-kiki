@@ -334,6 +334,23 @@ cd server && ./deploy.sh all     # 也可以单独部署：hub / gcp / codex
 - 板子用的设备令牌在 `server/secrets/device_token`，用 `./esp.sh token` 写入板子。
 - hub 证书是自签的（CN=esp-dash.local，有效期到 2036 年），已经固定在固件 `main/certs/hub.pem` 和各台 agent 上。
 
+## 副板热点与外设
+
+副板通过 PEAP 登录 `SYSU-SECURE-2.4G`，同时开 `Kiki-Ext-xxxx` 热点。主板连热点后，经副板的 IPv4 转发访问 Hub、MQTT 和校时服务器。两块板各自供电，通过 Wi-Fi 交换数据。校园网上游中断时，已连热点的主板仍可读取副板的外设。
+
+1. 用副板的 USB 转串口接口接 Mac，运行 `./esp.sh ext build`。更新时用 `./esp.sh ext flash --port <副板串口> --mac <副板的 ROM MAC>`。首次从已识别的出厂布局直接安装时加 `--adopt-factory`，这会覆盖部分出厂固件和 VFS 数据，跳过整片备份，并校验保护区。
+2. 运行 `./esp.sh ext setup --port <副板串口>`。首次输入独立的热点密码，再在本机按提示输入校园网 NetID 和密码。要单独设置或修改热点密码，运行 `./esp.sh ext ap --port <副板串口>`。已配置的校园网和热点设置会在副板重启时加载。
+3. 将主板更新到支持副板配对的固件，再用主板原生 USB 运行 `./esp.sh ext pair Kiki-Ext-xxxx --port <主板串口>`，输入同一热点密码。主板成功连接并取得 IPv4 后才保存设置。需要恢复主板直连校园网时运行 `./esp.sh ext campus --port <主板串口>`，使用原先保存的校园网配置。
+4. `./esp.sh ext status --port <副板串口>` 显示热点名、客户端数、上游和 NAPT 状态，以及本地传感器读数。对主板运行同一命令可检查来源、收包次数和最大往返延迟。连上热点后，可访问 Hub 的 `/healthz` 验证外网转发。
+
+| 外设 | 副板接线 |
+|---|---|
+| SHT30 温湿度 | VCC → 3V3，GND → GND，SDA → GPIO13，SCL → GPIO14。可经八路 I²C 分线板。 |
+| LD2402 3.3 V 版 | J2 的 V → 3V3，G → GND，T → GPIO21。 |
+| MAX98357A 和 8 Ω / 1 W 喇叭 | BCLK → GPIO4，LRC → GPIO5，DIN → GPIO6，功放供电与副板共地。喇叭两线接功放 OUT+ 和 OUT−。 |
+
+主板配对后，温湿度显示在 Kiki 首页，LD2402 读数用于久坐页和提醒。读数超时会在主板显示为缺失，雷达失联或副板重启会结束当次久坐会话。功放供电就绪后，运行 `./esp.sh ext tone --port <主板串口>` 播放一次低音量短音。
+
 ## 屏幕与外设接线
 
 | 模块 | 引脚 → ESP32-S3 |

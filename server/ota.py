@@ -71,7 +71,7 @@ def store_lock(root):
             yield
 
 
-def firmware_info(path, allow_test=False):
+def _image_info(path):
     data = Path(path).read_bytes()
     if not 320 <= len(data) <= SLOT_SIZE or data[0] != 0xE9:
         raise ValueError("invalid firmware size/header")
@@ -84,13 +84,25 @@ def firmware_info(path, allow_test=False):
         raise ValueError("missing app descriptor")
     version = desc[16:48].split(b"\0", 1)[0].decode("ascii")
     project = desc[48:80].split(b"\0", 1)[0].decode("ascii")
-    if project != "esp_dash" or not version.startswith("ota1-"):
-        raise ValueError("legacy/incompatible application")
-    if version.startswith("ota1-test-") and not allow_test:
-        raise ValueError("test image requires --allow-test")
     return {"schema": 1, "layout": LAYOUT, "chip": "esp32s3", "project": project,
             "version": version, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
             "elf_sha256": desc[144:176].hex(), "test": version.startswith("ota1-test-")}
+
+
+def firmware_info(path, allow_test=False):
+    info = _image_info(path)
+    if info["project"] != "esp_dash" or not info["version"].startswith("ota1-"):
+        raise ValueError("legacy/incompatible application")
+    if info["test"] and not allow_test:
+        raise ValueError("test image requires --allow-test")
+    return info
+
+
+def extension_firmware_info(path):
+    info = _image_info(path)
+    if info["project"] != "kiki_extension" or not info["version"].startswith("ext1-"):
+        raise ValueError("incompatible extension application")
+    return info
 
 
 def validate_manifest(m):

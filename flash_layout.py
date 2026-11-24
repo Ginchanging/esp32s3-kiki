@@ -8,6 +8,10 @@ COMMON = {"nvs": (1, 2, 0x9000, 0x6000, 0),
           "phy_init": (1, 1, 0xF000, 0x1000, 0),
           "campus_nvs": (1, 2, 0x210000, 0x6000, 0)}
 OLD_LAYOUT = {**COMMON, "factory": (0, 0, 0x10000, 0x200000, 0)}
+# Factory layout read from the ESP32-S3 N16R8 extension board.
+EXT_VENDOR_LAYOUT = {"nvs": COMMON["nvs"], "phy_init": COMMON["phy_init"],
+                     "factory": (0, 0, 0x10000, 0x1F0000, 0),
+                     "vfs": (1, 0x81, 0x200000, 0x600000, 0)}
 NEW_LAYOUT = {**COMMON, "otadata": (1, 0, 0x216000, 0x2000, 0),
               "ota_0": (0, 0x10, 0x220000, 0x600000, 0),
               "ota_1": (0, 0x11, 0x820000, 0x600000, 0)}
@@ -95,13 +99,16 @@ def check_writes(writes, physical_size):
         regions.append((start, end))
 
 
-def plan_flash(images, previous_table, physical_size, otadata=None, recover=False):
+def plan_flash(images, previous_table, physical_size, otadata=None, recover=False, adopt_vendor=False):
     if physical_size < 0x1000000:
         raise ValueError("此固件需要至少 16 MiB Flash，未写入任何数据。")
     if parse_table(images.get(0x8000, b"")) != NEW_LAYOUT:
         raise ValueError("编译产物分区布局不匹配 dual6-v1。")
     previous = parse_table(previous_table)
-    if previous not in (OLD_LAYOUT, NEW_LAYOUT):
+    vendor = adopt_vendor and previous == EXT_VENDOR_LAYOUT
+    if adopt_vendor and not vendor:
+        raise ValueError("副板当前不是已识别的出厂布局。")
+    if previous not in (OLD_LAYOUT, NEW_LAYOUT) and not vendor:
         raise ValueError("未知分区布局，拒绝修改。")
     if set(images) != {0, 0x8000, 0x216000, 0x220000}:
         raise ValueError("unexpected flash images")
@@ -110,7 +117,7 @@ def plan_flash(images, previous_table, physical_size, otadata=None, recover=Fals
         raise ValueError("application exceeds OTA slot")
     if images[0x216000] != b"\xff" * 0x2000:
         raise ValueError("invalid initial otadata image")
-    migration = previous == OLD_LAYOUT
+    migration = previous == OLD_LAYOUT or vendor
     if migration or recover:
         writes = [(0x220000, app), (0x216000, images[0x216000]), (0, images[0])]
         if migration:

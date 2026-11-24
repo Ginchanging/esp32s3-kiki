@@ -23,6 +23,7 @@
 #   ./esp.sh mirror                live window of the REAL board (frames over USB, click = touch)
 #   ./esp.sh sim [fixture] [--tool pomodoro|calendar|sit|health]   simulator window (fake data)
 #   ./esp.sh shots                 render all simulator screenshots into shots/
+#   ./esp.sh ext build|flash|setup|ap|status|pair|campus|tone   extension board and dashboard pairing
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 IDF="${IDF_PATH:-$HOME/esp/esp-idf-v6.1}"
@@ -38,6 +39,17 @@ sim_build() {
 action="${1:-}"; shift || true
 case "$action" in
   build) idf_env; idf.py "$@" build ;;
+  ext)
+    ext_action="${1:-}"; shift || true
+    case "$ext_action" in
+      build)
+        idf_env
+        IDF_COMPONENT_MANAGER=0 idf.py -C ext -B "$ROOT/build-ext" -DSDKCONFIG="$ROOT/build-ext/sdkconfig" \
+          -DSDKCONFIG_DEFAULTS="$ROOT/sdkconfig.defaults;$ROOT/ext/sdkconfig.defaults" "$@" build ;;
+      flash) campus ext-flash "$@" ;;
+      setup|ap|status|pair|campus|tone) campus "ext-$ext_action" "$@" ;;
+      *) echo 'Usage: ./esp.sh ext build|flash|setup|ap|status|pair|campus|tone' >&2; exit 2 ;;
+    esac ;;
   flash) campus flash "$@" ;;
   ota) idf_env; python -B scripts/ota.py "$@" ;;
   token)
@@ -54,5 +66,5 @@ case "$action" in
   mirror) idf_env; python -B scripts/mirror.py "$@" ;;
   sim) sim_build >/dev/null; ./build-sim/dash_sim fixtures/1_ok.json "$@" ;;
   shots) sim_build >/dev/null; ./scripts/shots.sh ;;
-  *) sed -n '2,23p' "$0"; exit 2 ;;
+  *) sed -n '2,26p' "$0"; exit 2 ;;
 esac

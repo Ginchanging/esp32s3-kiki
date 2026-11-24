@@ -115,15 +115,24 @@ void muse_task(void *arg);
 void led_task(void *arg);
 void knob_task(void *arg);
 void sensor_task(void *arg);
+bool app_local_sensors_enabled(void);
+void app_sensor_source_reset(bool remote);
+void app_sensor_remote_sample(uint64_t at, float temp, float humidity);
+void app_sensor_remote_poll(uint64_t now);
 void app_sensor_print_status(const char *prefix);
 void app_led_print_status(const char *prefix);
 void sit_task(void *arg);
+void app_sit_source_reset(bool remote);
+void app_sit_remote_report(int baud, uint64_t at, int cm);
 esp_err_t app_sit_set_enabled(bool enabled);
 esp_err_t app_sit_set_range(unsigned cm);
 void app_sit_get_status(dash_sit_status_t *status);
 void app_sit_print_status(const char *prefix);
 void app_sit_request_demo(void);
 bool app_sit_take_reminder(bool *demo);
+void app_ext_set_gateway(uint32_t address);
+void app_ext_task(void *arg);
+bool app_ext_command(const char *line);
 
 /* Hub endpoint; the certificate is pinned (main/certs/hub.pem). */
 #define DASH_HUB_BASE "https://8.138.138.222:8443"
@@ -146,10 +155,6 @@ bool app_sit_take_reminder(bool *demo);
 #define RGB_GPIO_R 4
 #define RGB_GPIO_G 5
 #define RGB_GPIO_B 6
-
-/* Confirmed wiring 2026-11-16: separate I2C bus; touch stays on GPIO15/16. */
-#define SENSOR_GPIO_SDA 13
-#define SENSOR_GPIO_SCL 14
 
 /* 2.8" ILI9341V screen (SPI2) + FT6336G touch (I2C), on the 3V3/5Vin header; see README */
 #define LCD_GPIO_SCK 12

@@ -4,14 +4,8 @@
 #include "app.h"
 #include "campus_net.h"
 #include "dash_sit.h"
-#include "driver/gpio.h"
-#include "driver/uart.h"
+#include "kiki_peripherals.h"
 #include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-
-#define RADAR_UART UART_NUM_1
-#define RADAR_GPIO_RX GPIO_NUM_21
 
 /* Radar state is local to the device, under the application state mutex. */
 static struct {
@@ -115,85 +109,59 @@ void app_sit_print_status(const char *prefix)
     dash_sit_status_t status = status_locked(now);
     int age = sit.seat.have_report ? (int)((now - sit.seat.last_ms) / 1000) : -1;
     int baud = sit.baud;
+    bool local = app_local_sensors_enabled();
     esp_err_t error = sit.uart_error;
     app_unlock(false);
 
     printf("%ssit enabled=%d link=%s rx=%d baud=%d distance_cm=%d age=%d range_cm=%u phase=%s "
-           "elapsed=%u reminded=%d err=%s\n",
+           "elapsed=%u reminded=%d err=%s source=%s\n",
            prefix, status.enabled, links[status.link], RADAR_GPIO_RX, baud,
            status.link == DASH_SIT_LINK_LIVE ? (int)status.distance_cm : -1, age,
            (unsigned)status.range_cm, phases[status.phase], (unsigned)status.elapsed_s,
-           status.reminded, esp_err_to_name(error));
+           status.reminded, esp_err_to_name(error), local ? "local" : "extension");
 }
 
-static esp_err_t start_uart(void)
+static void accept_report(bool remote, esp_err_t err, int baud, uint64_t at, int cm)
 {
-    const uart_config_t cfg = {
-        .baud_rate = DASH_LD2402_BAUD,
-        .data_bits = UART_DATA_8_BITS,
-        .parity = UART_PARITY_DISABLE,
-        .stop_bits = UART_STOP_BITS_1,
-        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-        .source_clk = UART_SCLK_DEFAULT,
-    };
-    esp_err_t err = uart_param_config(RADAR_UART, &cfg);
-    if (err == ESP_OK) err = uart_driver_install(RADAR_UART, 512, 0, 0, NULL, 0);
-    if (err != ESP_OK) return err;
-    err = uart_set_pin(RADAR_UART, UART_PIN_NO_CHANGE, RADAR_GPIO_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-    if (err == ESP_OK) err = gpio_pullup_en(RADAR_GPIO_RX); /* idle high with the sensor unplugged */
-    if (err != ESP_OK) uart_driver_delete(RADAR_UART);
-    return err;
-}
-
-static esp_err_t receive_reports(void)
-{
-    dash_ld2402_t rx;
-    dash_ld2402_start(&rx, monotonic_ms());
-    uint8_t buf[128];
-    for (;;) {
-        int n = uart_read_bytes(RADAR_UART, buf, sizeof(buf), pdMS_TO_TICKS(100));
-        if (n < 0) return ESP_FAIL;
-        uint64_t now = monotonic_ms();
-        if (dash_ld2402_poll(&rx, now)) {
-            int baud = dash_ld2402_baud(&rx);
-            esp_err_t err = uart_set_baudrate(RADAR_UART, baud);
-            if (err == ESP_OK) err = uart_flush_input(RADAR_UART);
-            if (err != ESP_OK) return err;
-            app_lock();
-            sit.baud = baud;
-            dash_sit_poll(&sit.seat, now);
-            app_unlock(false);
-            continue;
-        }
-        for (int i = 0; i < n; ++i) {
-            int cm = dash_ld2402_feed(&rx, buf[i], now);
-            if (cm < 0) continue;
-            app_lock();
+    app_lock();
+    if (remote != app_local_sensors_enabled()) {
+        sit.baud = baud;
+        sit.uart_error = err;
+        if (err != ESP_OK) {
+            dash_sit_reset(&sit.seat);
+        } else if (cm >= 0) {
             load_settings_locked();
-            dash_sit_report(&sit.seat, now, (unsigned)cm, sit.enabled ? sit.range_cm : 0);
-            app_unlock(false);
+            dash_sit_report(&sit.seat, at, (unsigned)cm, sit.enabled ? sit.range_cm : 0);
         }
     }
+    app_unlock(false);
+}
+
+static void radar_report(esp_err_t err, int baud, uint64_t at, int cm)
+{
+    accept_report(false, err, baud, at, cm);
 }
 
 void sit_task(void *arg)
 {
-    (void)arg;
-    for (;;) {
-        esp_err_t err = start_uart();
-        if (err == ESP_OK) {
-            app_lock();
-            sit.baud = DASH_LD2402_BAUD;
-            sit.uart_error = ESP_OK;
-            app_unlock(false);
-            err = receive_reports();
-            uart_driver_delete(RADAR_UART);
-        }
-        app_lock();
-        sit.uart_error = err;
+    static const kiki_radar_driver_t driver = {
+        .enabled = app_local_sensors_enabled, .report = radar_report,
+    };
+    kiki_radar_task((void *)&driver);
+}
+
+void app_sit_source_reset(bool remote)
+{
+    app_lock();
+    if (remote != app_local_sensors_enabled()) {
+        sit.seat = (dash_sit_t){0};
         sit.baud = 0;
-        dash_sit_reset(&sit.seat);
-        app_unlock(false);
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        sit.uart_error = ESP_OK;
     }
+    app_unlock(false);
+}
+
+void app_sit_remote_report(int baud, uint64_t at, int cm)
+{
+    accept_report(true, ESP_OK, baud, at, cm);
 }

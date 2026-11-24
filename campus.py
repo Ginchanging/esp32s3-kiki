@@ -2,6 +2,7 @@ import argparse
 import getpass
 import hashlib
 import json
+import re
 import sys
 import time
 import warnings
@@ -15,6 +16,7 @@ PREFIX = "@sysu "
 MAX_CREDENTIAL_BYTES = 127
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
+EXT_BUILD = ROOT / "build-ext"
 BACKUPS = ROOT / ".flash-backup"
 STAGES = {
     "idle": "等待配置",
@@ -55,13 +57,17 @@ class CampusSerial:
         self.connection = serial.Serial(baudrate=115200, timeout=0.3, write_timeout=2)
         self.connection.port = port
         # macOS raises DTR+RTS on open; dropping DTR while RTS is high is the
-        # ESP32-S3 USB-Serial-JTAG reset signal. Keep DTR high, drop only RTS.
+        # ESP32-S3 reset signal. Drop RTS first; pyserial sets DTR before RTS.
+        vid = next((info.vid for info in comports() if info.device == port), None)
+        self.uart_bridge = vid == 0x1A86
         self.connection.dtr = True
         self.connection.rts = False
         self.pending = bytearray()
 
     def __enter__(self):
         self.connection.open()
+        if self.uart_bridge:
+            self.connection.dtr = False  # WCH auto-program circuit: release GPIO0
         return self
 
     def __exit__(self, *_):
@@ -94,9 +100,9 @@ class CampusSerial:
                 return
         raise ValueError("板子没有回应校园网固件。首次使用请先备份并烧录，再核对当前 COM 号。")
 
-    def request(self, text, *, show=True):
+    def request(self, text, *, show=True, timeout=70):
         self.write(text)
-        deadline = time.monotonic() + 70
+        deadline = time.monotonic() + timeout
         messages = []
         while time.monotonic() < deadline:
             line = self.read_message()
@@ -188,8 +194,12 @@ def show_message(line):
         print(f"  健康 {status} · 读取年龄 {fields.get('age', '-1')} 秒 · 数据模型 {fields.get('model_bytes', '?')} 字节", flush=True)
     elif label == "sensor":
         value = f"{fields.get('temp_c')} °C / {fields.get('humidity')}%" if fields.get("valid") == "1" else "暂无有效读数"
-        print(f"  温湿度 {value} · SDA {fields.get('sda')} / SCL {fields.get('scl')} · "
-              f"地址 {fields.get('addr')} · {fields.get('age')} 秒前 · 连续失败 {fields.get('failures')} 次 · {fields.get('err')}", flush=True)
+        age = fields.get("age", "-1")
+        age_text = "尚无上报" if age == "-1" else f"{age} 秒前"
+        source = "副板 Wi-Fi" if fields.get("source") == "extension" else (
+            f"SDA {fields.get('sda')} / SCL {fields.get('scl')} · 地址 {fields.get('addr')}")
+        print(f"  温湿度 {value} · {source} · {age_text} · 连续失败 {fields.get('failures')} 次 · "
+              f"{fields.get('err')}", flush=True)
     elif label == "sit":
         if "error" in fields:
             print(f"久坐设置失败 · {fields['error']}", flush=True)
@@ -207,7 +217,8 @@ def show_message(line):
             age = fields.get("age", "-1")
             updated = "尚无上报" if age == "-1" else f"最后上报 {age} 秒前"
             uart = fields.get("err") if fields.get("link") == "error" else f"{fields.get('baud', '0')} baud"
-            print(f"  LD2402 {status} · RX GPIO{fields.get('rx')} / {uart} · {distance} · {updated} · "
+            source = "副板 Wi-Fi" if fields.get("source") == "extension" else f"RX GPIO{fields.get('rx')}"
+            print(f"  LD2402 {status} · {source} / {uart} · {distance} · {updated} · "
                   f"范围 {fields.get('range_cm')} cm · {phase} · 已累计 {fields.get('elapsed')} 秒", flush=True)
     elif label == "rgb":
         status = "已就绪" if fields.get("ready") == "1" else "未就绪"
@@ -218,6 +229,28 @@ def show_message(line):
         print(f"{name}{'已写入板载闪存' if fields['saved'] == '1' else '写入失败 ' + fields.get('err', '')}。", flush=True)
     elif label in ("token", "bemfa") and "cleared" in fields:
         print("已从板子清除。" if fields["cleared"] == "1" else "清除失败。", flush=True)
+    elif label == "ext" and fields.get("role") == "extension":
+        ap = f"已开启，{fields.get('clients')} 台设备" if fields.get("ap") == "1" else "待设置密码"
+        routing = "已启用" if fields.get("napt") == "1" else "等待上游"
+        if fields.get("overlap") == "1":
+            routing = "校园网与热点子网重叠"
+        print(f"副板热点 {fields.get('ssid')} · {ap} · 网关 {fields.get('ip')} · IPv4 转发 {routing}", flush=True)
+        if "udp" in fields:
+            service = "已监听" if fields["udp"] == "1" else f"未监听，错误码 {fields.get('udp_err')}"
+            print(f"  外设服务 {service} · 已回包 {fields.get('replies', '0')} 次", flush=True)
+        if fields.get("temp_age_ms") == "4294967295":
+            print("  SHT30 暂无有效读数", flush=True)
+        else:
+            temp = int(fields["temp_centi"]) / 100
+            humidity = int(fields["humidity_centi"]) / 100
+            print(f"  SHT30 {temp:.2f} °C / {humidity:.2f}%", flush=True)
+        cm = fields.get("radar_cm")
+        radar = "暂无报告" if cm == "-1" else "无人" if cm == "0" else f"{cm} cm"
+        print(f"  LD2402 {radar} · {fields.get('radar_baud')} baud", flush=True)
+    elif label == "ext" and fields.get("role") == "dashboard":
+        selected = "热点" if fields.get("selected") == "1" else "校园网直连"
+        print(f"主板 · {selected} · 副板响应 {fields.get('replies')} 次 · 超时 {fields.get('timeouts')} 次 · "
+              f"最大往返 {fields.get('max_rtt_ms')} ms", flush=True)
     else:
         print(line, flush=True)
 
@@ -280,6 +313,48 @@ def read_secret(args, prompt):
         return getpass.getpass(prompt).strip()
 
 
+def hotspot_password(args):
+    password = read_secret(args, "副板热点密码（隐藏输入）：")
+    if not 8 <= len(password) <= 63 or not password.isascii() or not password.isprintable():
+        raise ValueError("热点密码需要 8 到 63 个可打印 ASCII 字符。")
+    return password.encode("ascii").hex()
+
+
+def extension_command(args, device):
+    snapshots = device.request("EXT STATUS", show=False, timeout=5)
+    role = next((parse_message(line)[1] for line in snapshots if line.startswith("ext role=")), {})
+    if args.action == "ext-status":
+        for line in snapshots:
+            show_message(line)
+        if role.get("role") == "extension":
+            device.request("STATUS", timeout=5)
+        return 0 if role else 1
+    expected = "extension" if args.action in ("ext-ap", "ext-setup") else "dashboard"
+    if role.get("role") != expected:
+        raise ValueError("请连接副板。" if expected == "extension" else "请连接已更新固件的 Kiki 主板。")
+    if args.action in ("ext-ap", "ext-setup"):
+        if args.action == "ext-ap" or role.get("ap") == "0":
+            replies = device.request("EXT AP " + hotspot_password(args))
+            if not any(r.startswith("ext_ap saved=1") for r in replies):
+                return 1
+            device.request("EXT REBOOT", show=False, timeout=5)
+            time.sleep(1)
+            device.wait_for_firmware()
+            device.request("EXT STATUS")
+        return setup(device) if args.action == "ext-setup" else 0
+    if args.action == "ext-tone":
+        return 0 if any(r.startswith("ext_tone ok=1") for r in device.request("EXT TONE")) else 1
+    if args.action == "ext-campus":
+        command = "EXT_WIFI campus"
+    else:
+        ssid = args.value or input("副板热点名（Kiki-Ext-xxxx）：").strip()
+        if not re.fullmatch(r"Kiki-Ext-[0-9a-f]{4}", ssid):
+            raise ValueError("请用 ext status 查看准确的副板热点名。")
+        command = f"EXT_WIFI {ssid} {hotspot_password(args)}"
+    return 0 if any(r.startswith("ext_wifi saved=1")
+                    for r in device.request(command, timeout=120)) else 1
+
+
 def monitor(port):
     print("串口监视中（Ctrl-C 退出）。Muse 提醒会自动解码成中文。", flush=True)
     conn = serial.Serial(baudrate=115200, timeout=0.5)
@@ -331,30 +406,35 @@ def backup_original(esp, size, read_flash):
     print(f"原始 Flash 备份已校验 · {path}", flush=True)
 
 
-def flash(port, already_in_bootloader, recover=False):
+def flash(port, already_in_bootloader, recover=False, *, extension_mac=None, adopt_vendor=False):
     from esptool import FatalError
     from esptool.cmds import (
         attach_flash, connect_esp, detect_flash_size, read_flash,
         reset_chip, run_stub, write_flash,
     )
 
-    metadata_path = BUILD / "flasher_args.json"
+    build = EXT_BUILD if extension_mac else BUILD
+    metadata_path = build / "flasher_args.json"
     if not metadata_path.is_file():
-        raise ValueError("找不到编译产物。请先运行 .\\esp.ps1 build。")
+        command = "./esp.sh ext build" if extension_mac else "./esp.sh build"
+        raise ValueError(f"找不到编译产物。请先运行 {command}。")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     if metadata["extra_esptool_args"]["chip"] != "esp32s3":
         raise ValueError("编译产物的目标芯片应为 ESP32-S3。")
-    images = {int(offset, 0): (BUILD / name).read_bytes()
+    images = {int(offset, 0): (build / name).read_bytes()
               for offset, name in metadata["flash_files"].items()}
     from flash_layout import plan_flash, COMMON
-    from server.ota import firmware_info
-    firmware_info(BUILD / metadata["app"]["file"])  # reject legacy/corrupt/test images before opening USB
+    from server.ota import extension_firmware_info, firmware_info
+    validate = extension_firmware_info if extension_mac else firmware_info
+    validate(build / metadata["app"]["file"])
     partition_table = images[0x8000]
     try:
         mode = "no-reset" if already_in_bootloader else "default-reset"
         with connect_esp(port=port, before=mode, connect_attempts=2) as rom:
             if rom.CHIP_NAME != "ESP32-S3":
                 raise ValueError(f"串口上的芯片是 {rom.CHIP_NAME}，当前固件目标为 ESP32-S3。")
+            if extension_mac and bytes(rom.read_mac()).hex(":") != extension_mac:
+                raise ValueError("当前串口的 ESP32 MAC 与指定副板不符，未写入。")
             if rom.secure_download_mode or rom.get_secure_boot_enabled() or rom.get_flash_encryption_enabled():
                 raise ValueError("板子启用了安全烧录、Secure Boot 或 Flash 加密，需要匹配的固件。")
             if rom.flash_type():
@@ -367,11 +447,13 @@ def flash(port, already_in_bootloader, recover=False):
             previous_table = read_flash(esp, 0x8000, len(partition_table), no_progress=True)
             ota_data = read_flash(esp, 0x216000, 0x2000, no_progress=True) if size >= 0x1000000 else b""
             writes, migration, target = plan_flash(images, previous_table, size, ota_data,
-                                                  recover=recover)
+                                                  recover=recover, adopt_vendor=adopt_vendor)
             protected = {}
             for name, (_, _, start, length, _) in COMMON.items():
                 protected[name] = read_flash(esp, start, length, no_progress=True)
-            if migration or recover:
+            if adopt_vendor and protected["campus_nvs"] != b"\xff" * COMMON["campus_nvs"][3]:
+                raise ValueError("新配置区所在的出厂数据扇区含有数据，未写入。")
+            if (migration or recover) and not adopt_vendor:
                 print("正在备份本次迁移前的完整 Flash（包含配置，不显示内容）…", flush=True)
                 snapshot = read_flash(esp, 0, size)
                 if len(snapshot) != size or hashlib.md5(snapshot).hexdigest() != esp.flash_md5sum(0, size):
@@ -409,7 +491,9 @@ def main():
     parser = argparse.ArgumentParser(description="ESP32 校园网 USB 串口工具")
     parser.add_argument("action", choices=("flash", "setup", "status", "scan", "retry", "clear",
                                            "dash", "token", "bemfa", "lang", "demo", "muse",
-                                           "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit"))
+                                           "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit",
+                                           "ext-flash", "ext-setup", "ext-ap", "ext-status", "ext-pair",
+                                           "ext-campus", "ext-tone"))
     parser.add_argument("value", nargs="?",
                         help="lang: zh/en；demo: ok/gh_failed/gh_running/server_down/flight/health/off；"
                              "muse: 提醒文字；led: GPIO 号或 off；token/bemfa: clear；sit: status/on/off/range <cm>/demo")
@@ -417,16 +501,29 @@ def main():
     parser.add_argument("--bootloader", action="store_true", help="已手动进入下载模式")
     parser.add_argument("--recover", action="store_true", help="USB 恢复到 ota_0（保留配置和另一固件槽）")
     parser.add_argument("--value-file", help="token/bemfa：从文件读取，而不是隐藏输入")
+    parser.add_argument("--mac", help="副板 ROM 显示的 MAC 地址")
+    parser.add_argument("--adopt-factory", action="store_true",
+                        help="仅副板首次安装，覆盖已识别的出厂布局且跳过整片备份")
     args = parser.parse_args()
     try:
+        if args.action == "ext-flash":
+            if not args.port or not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", (args.mac or "").lower()):
+                raise ValueError("副板烧录需要显式指定 --port 和 --mac。")
+        elif args.mac or args.adopt_factory:
+            raise ValueError("--mac 和 --adopt-factory 仅用于 ext flash。")
         port = choose_port(args.port)
         print(f"正在连接 {port}…", flush=True)
         if args.action == "flash":
             return flash(port, args.bootloader, args.recover)
+        if args.action == "ext-flash":
+            return flash(port, args.bootloader, args.recover, extension_mac=args.mac.lower(),
+                         adopt_vendor=args.adopt_factory)
         if args.action == "monitor":
             return monitor(port)
         with CampusSerial(port) as device:
             device.wait_for_firmware()
+            if args.action.startswith("ext-"):
+                return extension_command(args, device)
             if args.action == "setup":
                 return setup(device)
             if args.action == "clear" and input("清除板载 NetID 登录配置？输入 YES 确认：") != "YES":

@@ -7,7 +7,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from flash_layout import COMMON, OLD_LAYOUT, NEW_LAYOUT, parse_table, plan_flash, check_writes
+from flash_layout import COMMON, EXT_VENDOR_LAYOUT, OLD_LAYOUT, NEW_LAYOUT, parse_table, plan_flash, check_writes
 
 
 def table(layout):
@@ -52,6 +52,17 @@ class FlashSafety(unittest.TestCase):
         wrong = {**OLD_LAYOUT, "extra": (1, 6, 0x300000, 4096, 0)}
         with self.assertRaisesRegex(ValueError, "未知"):
             plan_flash(self.images, table(wrong), 0x1000000)
+
+    def test_exact_vendor_layout_requires_explicit_extension_adoption(self):
+        with self.assertRaisesRegex(ValueError, "未知"):
+            plan_flash(self.images, table(EXT_VENDOR_LAYOUT), 0x1000000)
+        changed = {**EXT_VENDOR_LAYOUT, "vfs": (1, 0x81, 0x200000, 0x400000, 0)}
+        with self.assertRaises(ValueError):
+            plan_flash(self.images, table(changed), 0x1000000, adopt_vendor=True)
+        writes, migration, slot = plan_flash(self.images, table(EXT_VENDOR_LAYOUT), 0x1000000, adopt_vendor=True)
+        self.assertTrue(migration)
+        self.assertEqual(slot, 0)
+        self.assertEqual([offset for offset, _ in writes], [0x220000, 0x216000, 0, 0x8000])
 
     def test_small_chip_and_oversized_image_rejected(self):
         with self.assertRaises(ValueError):

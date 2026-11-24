@@ -21,6 +21,8 @@ typedef struct {
     bool connecting;   /* a connection attempt is running */
     bool online;       /* has an IPv4 address */
     uint32_t ip;       /* network byte order, 0 if none */
+    uint32_t gateway;  /* network byte order, 0 if none */
+    bool hotspot;      /* dashboard is using the extension's WPA2 network */
     int rssi;
     bool clock_valid; /* system time looks like a real date */
 } campus_net_status_t;
@@ -33,6 +35,8 @@ typedef struct {
      * yourself); the campus code prints the final "@sysu done".
      */
     bool (*on_command)(char *line);
+    /* Extension firmware only. Invoked after Wi-Fi and NVS init, before Wi-Fi starts. */
+    bool (*init_softap)(void);
 } campus_net_hooks_t;
 
 /* Starts the USB serial driver and the campus task. Call once from app_main. */
@@ -42,6 +46,7 @@ void campus_net_start(const campus_net_hooks_t *hooks);
 bool campus_net_storage_ready(void);
 
 bool campus_net_online(void);
+bool campus_net_uses_hotspot(void);
 
 /* Blocks until online or timeout. Returns true if online. */
 bool campus_net_wait_online(uint32_t timeout_ms);

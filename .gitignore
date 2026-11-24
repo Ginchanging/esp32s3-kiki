@@ -1,6 +1,7 @@
 # ── Build output ───────────────────────────────────────────
 /build/
 /build-sim/
+/build-ext/
 /managed_components/
 /dependencies.lock
 

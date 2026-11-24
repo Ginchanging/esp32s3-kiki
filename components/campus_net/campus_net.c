@@ -1,5 +1,6 @@
 #include <inttypes.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,6 +12,10 @@
 
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
+#if CONFIG_ESP_CONSOLE_UART_DEFAULT
+#include "driver/uart.h"
+#include "driver/uart_vfs.h"
+#endif
 #include "esp_crt_bundle.h"
 #include "esp_eap_client.h"
 #include "esp_event.h"
@@ -98,6 +103,14 @@ static esp_reset_reason_t reset_reason;
 static int64_t saved_clock;
 static profile_t profile;
 static check_t current;
+static bool softap;
+static atomic_bool hotspot_selected;
+static uint32_t gateway;
+typedef struct {
+    char ssid[33];
+    char password[64];
+} hotspot_t;
+static hotspot_t hotspot;
 
 /* --- additions for the dashboard firmware --- */
 static campus_net_hooks_t hooks;
@@ -111,10 +124,12 @@ static void notify_status(bool online, uint32_t ip, int rssi)
         return;
     }
     campus_net_status_t status = {
-        .have_profile = have_profile,
+        .have_profile = have_profile || campus_net_uses_hotspot(),
         .connecting = connecting,
         .online = online,
         .ip = online ? ip : 0,
+        .gateway = online ? gateway : 0,
+        .hotspot = campus_net_uses_hotspot(),
         .rssi = rssi,
         .clock_valid = time(NULL) >= MIN_EPOCH,
     };
@@ -184,7 +199,8 @@ static void print_result(const char *label, uint32_t id, const check_t *result)
 {
     printf(USB_PREFIX "%s boot=%08" PRIx32 " stage=%s ssid=%s channel=%d rssi=%d "
            "ip=" IPSTR " http=%d reason=%d err=%s tls=%d flags=0x%x\n",
-           label, id, stage_name(result->stage), SSID, result->channel, result->rssi,
+           label, id, stage_name(result->stage), campus_net_uses_hotspot() ? hotspot.ssid : SSID,
+           result->channel, result->rssi,
            IP2STR(&result->ip), result->http_code, result->reason,
            esp_err_to_name(result->error), result->tls_error, (unsigned)result->tls_flags);
 }
@@ -209,8 +225,9 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             break;
         }
     } else if (id == IP_EVENT_STA_GOT_IP) {
-        xEventGroupSetBits(wifi_events, WIFI_GOT_IP);
         const ip_event_got_ip_t *got = data;
+        gateway = got->ip_info.gw.addr;
+        xEventGroupSetBits(wifi_events, WIFI_GOT_IP);
         wifi_ap_record_t ap;
         int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
         notify_status(true, got->ip_info.ip.addr, rssi);
@@ -231,6 +248,18 @@ static EventBits_t wait_for_wifi(EventBits_t bits, int timeout_ms)
 
 static esp_err_t start_station(void)
 {
+    if (softap && station_started) {
+        /* Leave the AP and its attached clients up during PEAP retries. */
+        xEventGroupClearBits(wifi_events, LINK_EVENTS);
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            esp_err_t err = esp_wifi_disconnect();
+            if (err != ESP_OK) return err;
+            if (!(wait_for_wifi(WIFI_DISCONNECTED, 2000) & WIFI_DISCONNECTED)) return ESP_ERR_TIMEOUT;
+        }
+        xEventGroupClearBits(wifi_events, LINK_EVENTS);
+        return esp_wifi_sta_enterprise_disable();
+    }
     if (station_started) {
         xEventGroupClearBits(wifi_events, WIFI_STOPPED);
         esp_err_t error = esp_wifi_stop();
@@ -359,6 +388,22 @@ static esp_err_t configure_peap(const profile_t *credentials)
     return error;
 }
 
+static esp_err_t configure_hotspot(void)
+{
+    wifi_config_t config = {
+        .sta = {
+            .scan_method = WIFI_ALL_CHANNEL_SCAN,
+            .threshold = {.rssi = -127, .authmode = WIFI_AUTH_WPA2_PSK},
+            .pmf_cfg = {.capable = true},
+        },
+    };
+    memcpy(config.sta.ssid, hotspot.ssid, strlen(hotspot.ssid));
+    memcpy(config.sta.password, hotspot.password, strlen(hotspot.password));
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
+    wipe(&config, sizeof(config));
+    return err;
+}
+
 static time_t parse_http_date(const char *date)
 {
     static const char *const months[] = {
@@ -457,18 +502,20 @@ static check_t run_check_inner(const profile_t *credentials)
     if (error != ESP_OK) {
         return (check_t){.stage = CHECK_SCAN_ERROR, .error = error};
     }
-    check_t result = scan_campus();
-    if (result.stage != CHECK_NEEDS_SETUP || !credentials) {
-        return result;
-    }
-    if (!valid_epoch(time(NULL))) {
-        result.stage = CHECK_CLOCK;
-        return result;
+    bool use_hotspot = campus_net_uses_hotspot();
+    check_t result = {0};
+    if (!use_hotspot) {
+        result = scan_campus();
+        if (result.stage != CHECK_NEEDS_SETUP || !credentials) return result;
+        if (!valid_epoch(time(NULL))) {
+            result.stage = CHECK_CLOCK;
+            return result;
+        }
     }
 
     result.stage = CHECK_AUTH;
     print_progress("auth");
-    result.error = configure_peap(credentials);
+    result.error = use_hotspot ? configure_hotspot() : configure_peap(credentials);
     if (result.error == ESP_OK) {
         result.error = esp_wifi_connect();
     }
@@ -533,11 +580,22 @@ static void load_storage(void)
     if (nvs_get_i64(diagnostics, "clock", &saved_clock) == ESP_OK) {
         set_clock(saved_clock);
     }
+    if (!hooks.init_softap) {
+        nvs_handle_t settings;
+        if (nvs_open_from_partition(NVS_PARTITION, "dash", NVS_READONLY, &settings) != ESP_OK) return;
+        length = sizeof(hotspot);
+        bool valid = nvs_get_blob(settings, "ext_wifi", &hotspot, &length) == ESP_OK &&
+                     length == sizeof(hotspot) && hotspot.ssid[32] == 0 && hotspot.password[63] == 0 &&
+                     !strncmp(hotspot.ssid, "Kiki-Ext-", 9) && strlen(hotspot.password) >= 8;
+        nvs_close(settings);
+        atomic_store(&hotspot_selected, valid);
+        if (!valid) wipe(&hotspot, sizeof(hotspot));
+    }
 }
 
 static void save_cold_boot(void)
 {
-    if (!storage_ready || !have_profile || !power_on_reason(reset_reason) ||
+    if (!storage_ready || !have_profile || campus_net_uses_hotspot() || !power_on_reason(reset_reason) ||
         usb_seen || usb_serial_jtag_is_connected()) {
         return;
     }
@@ -665,7 +723,8 @@ static void run_setup(char *arguments)
 
 static void clear_profile(void)
 {
-    esp_err_t error = storage_ready ? nvs_erase_all(profiles) : ESP_ERR_INVALID_STATE;
+    esp_err_t error = storage_ready ? nvs_erase_key(profiles, "campus") : ESP_ERR_INVALID_STATE;
+    if (error == ESP_ERR_NVS_NOT_FOUND) error = ESP_OK;
     if (error == ESP_OK) {
         error = nvs_commit(profiles);
     }
@@ -673,9 +732,68 @@ static void clear_profile(void)
         wipe(&profile, sizeof(profile));
         have_profile = false;
         retry_after_drop = false;
-        current = (check_t){.stage = CHECK_IDLE, .error = start_station()};
+        if (!campus_net_uses_hotspot()) {
+            current = (check_t){.stage = CHECK_IDLE, .error = start_station()};
+        }
     }
     printf(USB_PREFIX "clear err=%s\n", esp_err_to_name(error));
+}
+
+static void select_hotspot(char *args)
+{
+    hotspot_t previous = hotspot;
+    bool was_hotspot = campus_net_uses_hotspot();
+    bool direct = strcmp(args, "campus") == 0;
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (!hooks.init_softap && storage_ready) {
+        if (direct) {
+            err = ESP_OK;
+        } else {
+            char *next = NULL;
+            char *ssid = strtok_r(args, " ", &next);
+            char *encoded = strtok_r(NULL, " ", &next);
+            char password[MAX_CREDENTIAL + 1] = {0};
+            if (ssid && !strncmp(ssid, "Kiki-Ext-", 9) && strlen(ssid) == 13 &&
+                strspn(ssid + 9, "0123456789abcdef") == 4 &&
+                decode_credential(encoded, password) && strlen(password) >= 8 &&
+                strlen(password) <= 63 && strtok_r(NULL, " ", &next) == NULL) {
+                wipe(&hotspot, sizeof(hotspot));
+                strcpy(hotspot.ssid, ssid);
+                strcpy(hotspot.password, password);
+                err = ESP_OK;
+            }
+            wipe(password, sizeof(password));
+        }
+    }
+    if (err == ESP_OK && !direct) {
+        atomic_store(&hotspot_selected, true);
+        current = run_check(NULL);
+        print_result("current", boot_id, &current);
+        if (!current.ip.addr || !campus_net_online()) err = ESP_ERR_WIFI_NOT_CONNECT;
+    }
+    if (err == ESP_OK) {
+        nvs_handle_t settings;
+        err = nvs_open_from_partition(NVS_PARTITION, "dash", NVS_READWRITE, &settings);
+        if (err == ESP_OK) {
+            err = direct ? nvs_erase_key(settings, "ext_wifi") :
+                           nvs_set_blob(settings, "ext_wifi", &hotspot, sizeof(hotspot));
+            if (direct && err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+            if (err == ESP_OK) err = nvs_commit(settings);
+            nvs_close(settings);
+        }
+    }
+    if (err == ESP_OK && direct) {
+        atomic_store(&hotspot_selected, false);
+        wipe(&hotspot, sizeof(hotspot));
+        current = run_check(have_profile ? &profile : NULL);
+        print_result("current", boot_id, &current);
+    } else if (err != ESP_OK && !direct && campus_net_uses_hotspot()) {
+        hotspot = previous;
+        atomic_store(&hotspot_selected, was_hotspot);
+        current = run_check(have_profile ? &profile : NULL);
+    }
+    wipe(&previous, sizeof(previous));
+    printf(USB_PREFIX "ext_wifi saved=%d err=%s\n", err == ESP_OK, esp_err_to_name(err));
 }
 
 static void handle_command(char *line)
@@ -687,18 +805,24 @@ static void handle_command(char *line)
     }
     if (strcmp(line, "STATUS") == 0) {
         print_status();
+    } else if (!strncmp(line, "EXT_WIFI ", 9)) {
+        select_hotspot(line + 9);
     } else if (strcmp(line, "SCAN") == 0) {
         print_progress("scan");
         check_t scan = scan_campus();
         print_result("scan", boot_id, &scan);
     } else if (strncmp(line, "SETUP ", 6) == 0) {
-        retry_after_drop = false;
-        run_setup(line + 6);
+        if (campus_net_uses_hotspot()) {
+            printf(USB_PREFIX "setup error=select_campus_first\n");
+        } else {
+            retry_after_drop = false;
+            run_setup(line + 6);
+        }
     } else if (strncmp(line, "CLOCK ", 6) == 0) {
         if (read_clock(line + 6)) {
             printf(USB_PREFIX "clock ok=1\n");
-            if (have_profile) {
-                current = run_check(&profile);
+            if (have_profile || campus_net_uses_hotspot()) {
+                current = run_check(have_profile ? &profile : NULL);
                 retry_after_drop = current.ip.addr != 0;
                 print_result("current", boot_id, &current);
             }
@@ -715,10 +839,14 @@ static void handle_command(char *line)
 
 static void campus_task(void *arg)
 {
-    // TX buffer enlarged from 1024 for the dashboard's live mirror frames.
+#if CONFIG_ESP_CONSOLE_UART_DEFAULT
+    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 1024, 0, 0, NULL, 0));
+    uart_vfs_dev_use_driver(UART_NUM_0);
+#else
     usb_serial_jtag_driver_config_t serial = {.tx_buffer_size = 4096, .rx_buffer_size = 1024};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&serial));
     usb_serial_jtag_vfs_use_driver();
+#endif
     setvbuf(stdout, NULL, _IONBF, 0);
     esp_log_level_set("wpa", ESP_LOG_WARN);
     setenv("TZ", "UTC0", 1);
@@ -743,12 +871,13 @@ static void campus_task(void *arg)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_country_code("CN", false));
+    softap = hooks.init_softap && hooks.init_softap();
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL));
 
     boot_id = esp_random();
     current = run_check(have_profile ? &profile : NULL);
-    if (!have_profile) {
+    if (!have_profile && !campus_net_uses_hotspot()) {
         notify_status(false, 0, 0);
     }
     print_result("current", boot_id, &current);
@@ -763,7 +892,11 @@ static void campus_task(void *arg)
     for (;;) {
         usb_seen |= usb_serial_jtag_is_connected();
         unsigned char byte;
+#if CONFIG_ESP_CONSOLE_UART_DEFAULT
+        int received = uart_read_bytes(UART_NUM_0, &byte, 1, pdMS_TO_TICKS(100));
+#else
         int received = usb_serial_jtag_read_bytes(&byte, 1, pdMS_TO_TICKS(100));
+#endif
         if (received == 1) {
             if (byte == '\n') {
                 if (!overflow && length) {
@@ -775,7 +908,6 @@ static void campus_task(void *arg)
                 wipe(line, sizeof(line));
                 length = 0;
                 overflow = false;
-                retry_at = 0;
             } else if (byte != '\r') {
                 if (length < sizeof(line) - 1 && byte != 0) {
                     line[length++] = (char)byte;
@@ -798,25 +930,29 @@ static void campus_task(void *arg)
         // Backoff 15 s -> 10 min; auth rejections (wrong password / device limit) wait 30 min
         // so a bad password never hammers the RADIUS server.
         bool offline = !(xEventGroupGetBits(wifi_events) & WIFI_GOT_IP);
-        if (have_profile && offline && (retry_after_drop || current.stage != CHECK_IDLE)) {
+        if ((have_profile || campus_net_uses_hotspot()) && offline &&
+            (retry_after_drop || current.stage != CHECK_IDLE)) {
             int64_t now = esp_timer_get_time();
             if (!retry_at) {
                 retry_at = now + (int64_t)backoff_s * 1000000;
             } else if (now >= retry_at) {
-                current = run_check(&profile);
+                current = run_check(have_profile ? &profile : NULL);
                 print_result("current", boot_id, &current);
                 save_cold_boot();
                 bool ok = current.ip.addr != 0;
                 retry_after_drop = retry_after_drop || ok;
                 if (ok) {
                     backoff_s = 15;
-                } else if (current.stage == CHECK_AUTH && current.reason == 23) {
+                } else if (!campus_net_uses_hotspot() && current.stage == CHECK_AUTH && current.reason == 23) {
                     backoff_s = 1800;
                 } else {
                     backoff_s = backoff_s * 2 > 600 ? 600 : backoff_s * 2;
                 }
                 retry_at = 0;
             }
+        } else if (!offline) {
+            retry_at = 0;
+            backoff_s = 15;
         }
     }
 }
@@ -841,6 +977,11 @@ bool campus_net_storage_ready(void)
 bool campus_net_online(void)
 {
     return wifi_events && (xEventGroupGetBits(wifi_events) & WIFI_GOT_IP);
+}
+
+bool campus_net_uses_hotspot(void)
+{
+    return atomic_load(&hotspot_selected);
 }
 
 bool campus_net_wait_online(uint32_t timeout_ms)
