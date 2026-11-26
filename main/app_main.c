@@ -101,6 +101,9 @@ void app_main(void)
     xTaskCreatePinnedToCore(knob_task, "knob", 3072, NULL, 3, NULL, 1);
     xTaskCreatePinnedToCore(sensor_task, "sensor", 3072, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(sit_task, "sit", 3072, NULL, 2, NULL, 1);
-    /* 5 KiB: hotspot alerts and KEXI polls run here besides the signed Wi-Fi exchanges. */
-    xTaskCreatePinnedToCore(app_ext_task, "extension", 5120, NULL, 2, NULL, 0);
+    /* 5 KiB: hotspot alerts and KEXI polls run here besides the signed Wi-Fi exchanges.
+     * Above fetch/muse: their TLS handshakes run software ECC on this core for hundreds
+     * of ms, which otherwise left extension replies unread past the 250 ms poll limit
+     * and overflowed its 8-sample radar history. The task is short work plus 200 ms sleeps. */
+    xTaskCreatePinnedToCore(app_ext_task, "extension", 5120, NULL, 4, NULL, 0);
 }
