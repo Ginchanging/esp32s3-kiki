@@ -2,7 +2,8 @@
  * macOS simulator for the ESP32-S3 desk dashboard.
  *
  * Interactive:  dash_sim [fixtures/ok.json] [--lang zh|en] [--tool pomodoro|calendar|sit|health|wifi] [--sit-demo]
- *   mouse = touch (tap Kiki = meow, long-press Kiki = pomodoro), drag to swipe pages
+ *   mouse = touch (tap Kiki = meow, long-press Kiki = pomodoro), drag to swipe pages,
+ *           drag up on the room = Tools, drag down on the Tools menu = room
  *   1..9  load the Nth fixture in the same folder      <- / ->  previous / next page (wraps)
  *   s / f / x  CI passed / failed / started            d / u   server down / back up
  *   m     Muse alert                                    p       pomodoro start/pause

@@ -169,6 +169,7 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
   - Only one process can hold the port. An open `mirror` window makes `flash`, `dash` and other serial commands fail.
 - **ESP-IDF builds with `-Werror`** (e.g. `format-truncation`).
 - **Paging wraps.** The first/last tiles can't scroll outwards, so that swipe becomes an `LV_EVENT_GESTURE` on the screen; `page_gesture()` wraps it with `dash_ui_step_page()`. The knob and the sim arrows use the same function.
+- **Swipe up on the room = Tools.** `page_gesture()` also takes vertical gestures: up on the room opens the Tools menu, down on the menu returns home. Nothing on either tile may scroll vertically, or the drag becomes a scroll and the shortcut dies; inside an open tool vertical drags stay scrolls.
 - **Double-tap = home.** `double_tap()` is an event callback on the pointer *indev* (LVGL's short-click streak), not on objects. `dash_ui_create()` attaches it to existing pointer indevs; one created later needs `dash_ui_attach_indev()`. Taps on objects with event callbacks (buttons) don't count. `mirror --cmd` sends commands 0.3 s apart, which is too slow for a double-tap test.
 - **Montserrat has no "·".** English strings shown in Montserrat must avoid U+00B7 (it renders as nothing); Chinese fonts include it.
 - **LVGL 9.6 API.** Deprecated calls such as `lv_obj_add_flag` warn, so use `lv_obj_set_hidden`/`set_clickable`/`set_scrollable`.

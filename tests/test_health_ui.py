@@ -29,6 +29,19 @@ with tempfile.TemporaryDirectory(prefix="kiki-health-ui-") as tmp:
     assert "page 0 -> 6" in out, out
     out, _ = run("home", "--tool", "health", "--swipe", "tap:120,40,2")
     assert "page 3 -> 0  tool health -> none" in out, out
+    # Swipe up on the room opens the Tools menu; starting on the CI chip must not tap it.
+    out, _ = run("tap-chip", "--swipe", "tap:35,278,1")
+    assert "page 0 -> 1" in out, out
+    out, _ = run("up-chip", "--swipe", "35,278,35,90")
+    assert "page 0 -> 3  tool none -> none" in out, out
+    out, _ = run("up-kiki", "--swipe", "170,200,170,40")
+    assert "page 0 -> 3  tool none -> none" in out, out
+    out, _ = run("down-menu", "--page", "3", "--swipe", "120,80,120,260")
+    assert "page 3 -> 0  tool none -> none" in out, out
+    out, _ = run("down-room", "--swipe", "120,80,120,260")
+    assert "page 0 -> 0" in out, out
+    out, _ = run("down-tool", "--tool", "health", "--swipe", "120,100,120,260")
+    assert "page 3 -> 3  tool health -> health" in out, out
     _, rebuilt = run("rebuild", "--tool", "health", "--swipe", "tap:195,69,1;lang;lang")
     assert rebuilt == body, "language rebuild must retain the selected health tab"
-print("health tabs, bilingual render, language rebuild, paging and double-tap passed")
+print("health tabs, bilingual render, language rebuild, paging, vertical shortcut and double-tap passed")

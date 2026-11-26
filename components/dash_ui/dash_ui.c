@@ -756,7 +756,8 @@ static void goto_page(lv_event_t *e)
 
 /* The first and last tiles cannot scroll outwards, so a swipe there is not taken by the
  * tileview and LVGL reports it as a gesture instead (it bubbles up to the screen):
- * wrap around. */
+ * wrap around. Nothing on the room or the Tools menu scrolls vertically, so a swipe up on
+ * the room opens the Tools menu and a swipe down on that menu goes back home. */
 static void page_gesture(lv_event_t *e)
 {
     lv_indev_t *indev = lv_indev_active();
@@ -767,6 +768,14 @@ static void page_gesture(lv_event_t *e)
     if (ui.tool != DASH_TOOL_NONE) {
         /* A horizontal drag inside a locked tile could otherwise click its row on release. */
         if (dir == LV_DIR_LEFT || dir == LV_DIR_RIGHT) lv_indev_wait_release(indev);
+        return;
+    }
+    if (!dash_ota_ui_active() &&
+        ((ui.page == DASH_PAGE_ROOM && dir == LV_DIR_TOP) ||
+         (ui.page == DASH_PAGE_TOOLS && dir == LV_DIR_BOTTOM))) {
+        /* Not adjacent tiles: jump instead of sliding past the pages in between. */
+        dash_ui_set_page(ui.page == DASH_PAGE_ROOM ? DASH_PAGE_TOOLS : DASH_PAGE_ROOM, false);
+        lv_indev_wait_release(indev); /* no chip, Kiki or tool-card tap at the end of the swipe */
         return;
     }
     if ((ui.page == DASH_PAGE_ROOM && dir == LV_DIR_RIGHT) ||
