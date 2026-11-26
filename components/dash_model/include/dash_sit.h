@@ -9,8 +9,12 @@
 #define DASH_LD2402_MAX_CM 1000
 #define DASH_SIT_RANGE_CM 120
 #define DASH_SIT_ENTER_MS 3000
+/* Without a seated reading for this long the stay shows as away (display only). */
 #define DASH_SIT_MISS_GRACE_MS 10000
-#define DASH_SIT_LEAVE_MS 30000
+/* A real break: this long without a seated reading, whatever the cause (left,
+ * out of range, radar or link silent), ends the stay. Shorter gaps count as sitting. */
+#define DASH_SIT_LEAVE_MS 60000
+/* Link freshness for display and relayed samples; it never ends a stay by itself. */
 #define DASH_SIT_STALE_MS 3000
 #define DASH_SIT_REMIND_MS 3600000
 
@@ -46,19 +50,25 @@ typedef struct {
 } dash_sit_status_t;
 
 typedef struct {
-    uint64_t last_ms, phase_ms, elapsed_ms;
-    uint64_t missing_since_ms; /* First OFF or out-of-range report during a confirmed stay, or zero. */
+    uint64_t last_ms;  /* latest report */
+    uint64_t start_ms; /* first in-range report of this stay */
+    uint64_t near_ms;  /* latest seated report (within the hold distance) */
     unsigned distance_cm;
     dash_sit_phase_t phase;
     bool have_report, reminded;
 } dash_sit_t;
 
+/* A stay starts within range_cm; once started, readings up to this distance still
+ * count as seated, because the radar's estimate for a still person drifts outwards. */
+unsigned dash_sit_hold_cm(unsigned range_cm);
 /* Clear the session while keeping the last report for diagnostics. */
 void dash_sit_reset(dash_sit_t *sit);
 bool dash_sit_fresh(const dash_sit_t *sit, uint64_t now_ms);
 void dash_sit_poll(dash_sit_t *sit, uint64_t now_ms);
 /* A zero range disables timing and still records radar diagnostics. */
 void dash_sit_report(dash_sit_t *sit, uint64_t now_ms, unsigned distance_cm, unsigned range_cm);
+/* Time from the first in-range report to the latest seated one, so a gap shorter
+ * than DASH_SIT_LEAVE_MS counts once seated readings resume. */
 uint64_t dash_sit_elapsed(const dash_sit_t *sit);
 /* Call when the UI can show the reminder. A short absence keeps it pending. */
 bool dash_sit_take(dash_sit_t *sit, uint64_t now_ms);

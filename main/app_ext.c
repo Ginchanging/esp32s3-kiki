@@ -25,6 +25,7 @@
 static atomic_uint gateway;
 static atomic_uint link_generation;
 static atomic_uint replies, timeouts, max_rtt_ms;
+static atomic_uint radar_gaps; /* polls that missed radar samples the extension no longer held */
 static SemaphoreHandle_t handoff_lock;
 static uint8_t main_mac[6];
 static struct {
@@ -425,8 +426,9 @@ static void consume_reply(ext_reports_t *reports, const kiki_ext_reply_t *reply,
 {
     uint32_t boot = ntohl(reply->boot_id);
     if (!reports->seen || reports->boot != boot) {
+        /* A restarted extension numbers its samples afresh. The stay itself survives:
+         * the desk timer ends it only after DASH_SIT_LEAVE_MS without a seated reading. */
         *reports = (ext_reports_t){.boot = boot, .seen = true};
-        app_sit_source_reset(true);
     }
     uint32_t age = ntohl(reply->temp_age_ms);
     int32_t temp = (int32_t)ntohl(reply->temp_centi);
@@ -443,9 +445,9 @@ static void consume_reply(ext_reports_t *reports, const kiki_ext_reply_t *reply,
         if (cm > DASH_LD2402_MAX_CM || age >= DASH_SIT_STALE_MS - rtt ||
             (reports->last_radar_ms && (int32_t)(seq - reports->last_seq) <= 0)) continue;
         if (reports->last_radar_ms && seq != reports->last_seq + 1) {
-            /* More samples were lost than the extension could retain. */
-            app_sit_source_reset(true);
-            reports->last_radar_ms = 0;
+            /* More samples were lost than the extension retains (a brief hotspot stall).
+             * Missing readings only leave a gap in time; they are not evidence of leaving. */
+            atomic_fetch_add(&radar_gaps, 1);
         }
         at = sample_at(midpoint, age);
         if (at < reports->last_radar_ms) at = reports->last_radar_ms;
@@ -479,6 +481,7 @@ void app_ext_task(void *arg)
             atomic_store(&replies, 0);
             atomic_store(&timeouts, 0);
             atomic_store(&max_rtt_ms, 0);
+            atomic_store(&radar_gaps, 0);
         }
         if (!remote || !campus_net_online() || !atomic_load(&gateway)) {
             if (fd >= 0) close(fd);
@@ -542,10 +545,12 @@ bool app_ext_command(const char *line)
         dash_wifi_status_t status;
         app_wifi_get_status(&status);
         printf(CAMPUS_USB_PREFIX "ext role=dashboard selected=%d connected=%d direct=%d paired=%d phase=%d "
-               "clients_valid=%d clients=%u upstream=%d replies=%u timeouts=%u max_rtt_ms=%u\n",
+               "clients_valid=%d clients=%u upstream=%d replies=%u timeouts=%u max_rtt_ms=%u "
+               "radar_gaps=%u\n",
                campus_net_uses_hotspot(), status.online, status.direct, status.paired, status.phase,
                status.list_valid, (unsigned)status.count, status.upstream,
-               atomic_load(&replies), atomic_load(&timeouts), atomic_load(&max_rtt_ms));
+               atomic_load(&replies), atomic_load(&timeouts), atomic_load(&max_rtt_ms),
+               atomic_load(&radar_gaps));
         app_ext_ota_print_status(CAMPUS_USB_PREFIX);
         app_sensor_print_status(CAMPUS_USB_PREFIX);
         app_sit_print_status(CAMPUS_USB_PREFIX);

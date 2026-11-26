@@ -131,6 +131,9 @@ static void accept_report(bool remote, esp_err_t err, int baud, uint64_t at, int
             dash_sit_reset(&sit.seat);
         } else if (cm >= 0) {
             load_settings_locked();
+            /* Relayed timestamps are estimated per reply and a restarted extension
+             * restarts its numbering; keep the stay's clock monotonic regardless. */
+            if (sit.seat.have_report && at < sit.seat.last_ms) at = sit.seat.last_ms;
             dash_sit_report(&sit.seat, at, (unsigned)cm, sit.enabled ? sit.range_cm : 0);
         }
     }

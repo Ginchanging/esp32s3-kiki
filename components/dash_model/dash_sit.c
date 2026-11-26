@@ -63,11 +63,16 @@ int dash_ld2402_feed(dash_ld2402_t *rx, uint8_t byte, uint64_t now_ms)
     return cm;
 }
 
+unsigned dash_sit_hold_cm(unsigned range_cm)
+{
+    return range_cm + range_cm / 3;
+}
+
 void dash_sit_reset(dash_sit_t *sit)
 {
     sit->phase = DASH_SIT_IDLE;
-    sit->elapsed_ms = 0;
-    sit->missing_since_ms = 0;
+    sit->start_ms = 0;
+    sit->near_ms = 0;
     sit->reminded = false;
 }
 
@@ -78,13 +83,15 @@ bool dash_sit_fresh(const dash_sit_t *sit, uint64_t now_ms)
 
 void dash_sit_poll(dash_sit_t *sit, uint64_t now_ms)
 {
-    uint64_t missing_ms = sit->missing_since_ms ? now_ms - sit->missing_since_ms : 0;
-    if (!dash_sit_fresh(sit, now_ms) || missing_ms >= DASH_SIT_LEAVE_MS) {
-        dash_sit_reset(sit);
-    } else if (sit->phase == DASH_SIT_PRESENT && missing_ms >= DASH_SIT_MISS_GRACE_MS) {
-        sit->elapsed_ms += sit->missing_since_ms + DASH_SIT_MISS_GRACE_MS - sit->phase_ms;
-        sit->phase = DASH_SIT_AWAY;
+    if (sit->phase == DASH_SIT_IDLE) return;
+    if (sit->phase == DASH_SIT_ENTERING) {
+        /* An unconfirmed arrival needs an unbroken run of readings. */
+        if (!dash_sit_fresh(sit, now_ms)) dash_sit_reset(sit);
+        return;
     }
+    uint64_t missing = now_ms > sit->near_ms ? now_ms - sit->near_ms : 0;
+    if (missing >= DASH_SIT_LEAVE_MS) dash_sit_reset(sit);
+    else if (missing >= DASH_SIT_MISS_GRACE_MS) sit->phase = DASH_SIT_AWAY;
 }
 
 void dash_sit_report(dash_sit_t *sit, uint64_t now_ms, unsigned distance_cm, unsigned range_cm)
@@ -99,29 +106,28 @@ void dash_sit_report(dash_sit_t *sit, uint64_t now_ms, unsigned distance_cm, uns
     }
 
     bool near = distance_cm && distance_cm <= range_cm;
+    bool seated = distance_cm && distance_cm <= dash_sit_hold_cm(range_cm);
     switch (sit->phase) {
     case DASH_SIT_IDLE:
         if (near) {
             sit->phase = DASH_SIT_ENTERING;
-            sit->phase_ms = now_ms;
+            sit->start_ms = now_ms;
+            sit->near_ms = now_ms;
         }
         break;
     case DASH_SIT_ENTERING:
-        if (!near) dash_sit_reset(sit);
-        else if (now_ms - sit->phase_ms >= DASH_SIT_ENTER_MS) {
-            sit->phase = DASH_SIT_PRESENT;
-            sit->phase_ms = now_ms;
+        if (!seated) {
+            dash_sit_reset(sit);
+        } else {
+            sit->near_ms = now_ms;
+            if (now_ms - sit->start_ms >= DASH_SIT_ENTER_MS) sit->phase = DASH_SIT_PRESENT;
         }
         break;
     case DASH_SIT_PRESENT:
-        if (near) sit->missing_since_ms = 0;
-        else if (!sit->missing_since_ms) sit->missing_since_ms = now_ms;
-        break;
     case DASH_SIT_AWAY:
-        if (near) {
+        if (seated) {
+            sit->near_ms = now_ms;
             sit->phase = DASH_SIT_PRESENT;
-            sit->phase_ms = now_ms;
-            sit->missing_since_ms = 0;
         }
         break;
     }
@@ -129,14 +135,16 @@ void dash_sit_report(dash_sit_t *sit, uint64_t now_ms, unsigned distance_cm, uns
 
 uint64_t dash_sit_elapsed(const dash_sit_t *sit)
 {
-    return sit->elapsed_ms + (sit->phase == DASH_SIT_PRESENT ? sit->last_ms - sit->phase_ms : 0);
+    bool staying = sit->phase == DASH_SIT_PRESENT || sit->phase == DASH_SIT_AWAY;
+    return staying ? sit->near_ms - sit->start_ms : 0;
 }
 
 bool dash_sit_take(dash_sit_t *sit, uint64_t now_ms)
 {
     dash_sit_poll(sit, now_ms);
-    if (sit->phase != DASH_SIT_PRESENT || sit->missing_since_ms || sit->reminded ||
-        dash_sit_elapsed(sit) < DASH_SIT_REMIND_MS) return false;
+    /* Only a fresh seated report can prove the full hour. */
+    if (sit->phase != DASH_SIT_PRESENT || !dash_sit_fresh(sit, now_ms) || sit->near_ms != sit->last_ms ||
+        sit->reminded || dash_sit_elapsed(sit) < DASH_SIT_REMIND_MS) return false;
     sit->reminded = true;
     return true;
 }
