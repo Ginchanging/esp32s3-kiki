@@ -195,6 +195,7 @@ void fetch_task(void *arg)
         warned_no_token = false;
 
         app_ota_poll(token, body, BODY_MAX);
+        app_ext_ota_poll(token, body, BODY_MAX);
 
         if (app_take_mi_request(mi_dev, sizeof(mi_dev), &mi_on, &mi_bri)) {
             mi_control(token, mi_dev, mi_on, mi_bri);

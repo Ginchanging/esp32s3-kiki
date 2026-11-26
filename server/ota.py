@@ -28,6 +28,13 @@ HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 DEVICE_ID = re.compile(r"[0-9a-f]{12}\Z")
 JOB_ID = re.compile(r"[0-9a-f]{32}\Z")
 TERMINAL = {"succeeded", "already_current", "failed", "rolled_back", "cancelled", "expired"}
+# The main board updates itself; it also relays extension images over the hotspot.
+KINDS = {
+    "main": {"project": "esp_dash", "prefix": "ota1-", "root": "/opt/esp-dash/firmware",
+             "env": "FIRMWARE_DIRECTORY", "state": "ota.json"},
+    "ext": {"project": "kiki_extension", "prefix": "ext1-", "root": "/opt/esp-dash/firmware-ext",
+            "env": "EXT_FIRMWARE_DIRECTORY", "state": "ota-ext.json"},
+}
 STAGES = {"downloading", "verifying", "countdown", "rebooting", "validating"} | TERMINAL
 _lock = threading.RLock()
 
@@ -86,28 +93,29 @@ def _image_info(path):
     project = desc[48:80].split(b"\0", 1)[0].decode("ascii")
     return {"schema": 1, "layout": LAYOUT, "chip": "esp32s3", "project": project,
             "version": version, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-            "elf_sha256": desc[144:176].hex(), "test": version.startswith("ota1-test-")}
+            "elf_sha256": desc[144:176].hex(),
+            "test": version.startswith(("ota1-test-", "ext1-test-"))}
 
 
-def firmware_info(path, allow_test=False):
+def firmware_info(path, allow_test=False, kind="main"):
     info = _image_info(path)
-    if info["project"] != "esp_dash" or not info["version"].startswith("ota1-"):
-        raise ValueError("legacy/incompatible application")
+    spec = KINDS[kind]
+    if info["project"] != spec["project"] or not info["version"].startswith(spec["prefix"]):
+        raise ValueError("legacy/incompatible application" if kind == "main"
+                         else "incompatible extension application")
     if info["test"] and not allow_test:
         raise ValueError("test image requires --allow-test")
     return info
 
 
-def extension_firmware_info(path):
-    info = _image_info(path)
-    if info["project"] != "kiki_extension" or not info["version"].startswith("ext1-"):
-        raise ValueError("incompatible extension application")
-    return info
+def extension_firmware_info(path, allow_test=False):
+    return firmware_info(path, allow_test, "ext")
 
 
-def validate_manifest(m):
+def validate_manifest(m, kind="main"):
+    spec = KINDS[kind]
     if (m.get("schema") != 1 or m.get("layout") != LAYOUT or m.get("chip") != "esp32s3"
-            or m.get("project") != "esp_dash" or not str(m.get("version", "")).startswith("ota1-")
+            or m.get("project") != spec["project"] or not str(m.get("version", "")).startswith(spec["prefix"])
             or not isinstance(m.get("size"), int) or isinstance(m["size"], bool)
             or not 320 <= m["size"] <= SLOT_SIZE
             or not HEX64.fullmatch(str(m.get("sha256", "")))
@@ -117,10 +125,13 @@ def validate_manifest(m):
 
 
 class OTAStore:
-    def __init__(self, root=None, state=None):
-        self.root = Path(root or os.environ.get("FIRMWARE_DIRECTORY", "/opt/esp-dash/firmware"))
+    def __init__(self, root=None, state=None, kind="main"):
+        spec = KINDS[kind]
+        self.kind = kind
+        self.root = Path(root or os.environ.get(spec["env"], spec["root"]))
         state_dir = os.environ.get("STATE_DIRECTORY", "").split(":")[0]
-        self.state_path = Path(state) if state else (Path(state_dir) / "ota.json" if state_dir else None)
+        self.state_path = Path(state) if state else (Path(state_dir) / spec["state"] if state_dir else None)
+        self.image_prefix = "/api/device/ota/images/" if kind == "main" else "/api/device/ext-ota/images/"
 
     def state(self):
         s = read_json(self.state_path) if self.state_path else {}
@@ -136,7 +147,7 @@ class OTAStore:
         if not HEX64.fullmatch(str(digest)):
             raise ValueError("invalid release")
         folder = self.root / digest
-        m = validate_manifest(read_json(folder / "manifest.json"))
+        m = validate_manifest(read_json(folder / "manifest.json"), self.kind)
         if m["sha256"] != digest or (folder / "firmware.bin").stat().st_size != m["size"]:
             raise ValueError("release unavailable")
         return m, folder / "firmware.bin"
@@ -185,7 +196,7 @@ class OTAStore:
                                         job.update(stage="validating", updated=now)
                                 else:
                                     result["update"] = {**manifest, "job_id": job_id,
-                                                        "path": f'/api/device/ota/images/{manifest["sha256"]}.bin'}
+                                                        "path": f'{self.image_prefix}{manifest["sha256"]}.bin'}
             self.save(s)
             return result
 
@@ -283,7 +294,7 @@ class OTAStore:
 
 
 def install_release(store, image, allow_test=False, baseline=False):
-    m = firmware_info(image, allow_test)
+    m = firmware_info(image, allow_test, store.kind)
     folder = store.root / m["sha256"]
     with store_lock(store.root):
         if not folder.exists():
@@ -297,7 +308,7 @@ def install_release(store, image, allow_test=False, baseline=False):
             finally:
                 if stage.exists():
                     shutil.rmtree(stage)
-        elif firmware_info(folder / "firmware.bin", allow_test=True) != m:
+        elif firmware_info(folder / "firmware.bin", True, store.kind) != m:
             raise ValueError("immutable release mismatch")
         if baseline:
             devices = store.state()["devices"].values()
@@ -314,10 +325,12 @@ def main():
     p.add_argument("--sha256")
     p.add_argument("--allow-test", action="store_true")
     p.add_argument("--baseline", action="store_true")
-    p.add_argument("--root", default="/opt/esp-dash/firmware")
-    p.add_argument("--state", default="/var/lib/esp-dash/ota.json")
+    p.add_argument("--kind", choices=tuple(KINDS), default="main", help="main board or extension images")
+    p.add_argument("--root", help="default: the kind's firmware directory")
+    p.add_argument("--state", help="default: /var/lib/esp-dash/<kind state file>")
     a = p.parse_args()
-    store = OTAStore(a.root, a.state)
+    spec = KINDS[a.kind]
+    store = OTAStore(a.root or spec["root"], a.state or "/var/lib/esp-dash/" + spec["state"], a.kind)
     try:
         if a.action == "install":
             out = install_release(store, a.image, a.allow_test, a.baseline)

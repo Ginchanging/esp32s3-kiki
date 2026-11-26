@@ -32,11 +32,13 @@ STAGES = {
     "online": "校园网和 HTTPS 均已通过",
 }
 WIFI_REASONS = {
+    "5": "接入点已满。连副板热点时，检查热点设备数（ext status）",
+    "15": "四次握手超时，多半是 Wi-Fi 密码不对",
     "23": "802.1X 拒绝认证，检查账号、证书和在线设备数",
-    "201": "尝试连接时找不到接入点",
+    "201": "尝试连接时找不到接入点（副板没开机或太远）",
     "202": "接入点认证失败",
     "203": "与接入点关联失败",
-    "204": "Wi-Fi 握手超时",
+    "204": "Wi-Fi 握手超时，多半是 Wi-Fi 密码不对",
     "210": "找不到安全模式兼容的接入点",
 }
 
@@ -235,6 +237,18 @@ def show_message(line):
         if fields.get("overlap") == "1":
             routing = "校园网与热点子网重叠"
         print(f"副板热点 {fields.get('ssid')} · {ap} · 网关 {fields.get('ip')} · IPv4 转发 {routing}", flush=True)
+        if "max" in fields:
+            reserved = "已为主板预留 1 个" if fields.get("main") == "1" else "等主板连上一次后预留"
+            away = int(fields.get("away", "0"))
+            note = f" · 本次开机已拦下 {away} 次占用主板名额的连接" if away else ""
+            print(f"  名额 {fields.get('clients')}/{fields['max']} · {reserved}{note}", flush=True)
+        if "held" in fields:
+            upstream = "在线" if fields.get("upstream") == "1" else "离线"
+            if fields.get("stopped") == "1":
+                upstream = "已断开并暂停重连"
+            elif fields.get("held") == "1" or fields.get("pending") == "1":
+                upstream = "交接中"
+            print(f"  校园网上游 {upstream}", flush=True)
         if "udp" in fields:
             service = "已监听" if fields["udp"] == "1" else f"未监听，错误码 {fields.get('udp_err')}"
             print(f"  外设服务 {service} · 已回包 {fields.get('replies', '0')} 次", flush=True)
@@ -247,8 +261,23 @@ def show_message(line):
         cm = fields.get("radar_cm")
         radar = "暂无报告" if cm == "-1" else "无人" if cm == "0" else f"{cm} cm"
         print(f"  LD2402 {radar} · {fields.get('radar_baud')} baud", flush=True)
+    elif label == "ext_fw":
+        state = {"0": "暂未读到", "1": "与主板一致", "2": "与主板不一致，待更新",
+                 "3": "太旧，需要 USB 更新一次"}.get(fields.get("state"), "未知")
+        phase = {"1": "下载中", "2": "发送给副板中", "3": "副板重启自检中", "4": "已更新",
+                 "5": "失败", "6": "已回滚"}.get(fields.get("ota"), "")
+        line = f"  副板固件 {fields.get('version', '-')} · {state}"
+        if phase:
+            line += f" · 最近一次无线升级{phase}"
+            if fields.get("ota") in ("1", "2"):
+                line += f" {fields.get('pct', '0')}%"
+            if fields.get("error", "-") != "-":
+                line += f"（{fields['error']}）"
+        print(line, flush=True)
     elif label == "ext" and fields.get("role") == "dashboard":
         selected = "热点" if fields.get("selected") == "1" else "校园网直连"
+        if fields.get("selected") == fields.get("direct") == "0":
+            selected = "等待配对"
         print(f"主板 · {selected} · 副板响应 {fields.get('replies')} 次 · 超时 {fields.get('timeouts')} 次 · "
               f"最大往返 {fields.get('max_rtt_ms')} ms", flush=True)
     else:
@@ -329,7 +358,7 @@ def extension_command(args, device):
         if role.get("role") == "extension":
             device.request("STATUS", timeout=5)
         return 0 if role else 1
-    expected = "extension" if args.action in ("ext-ap", "ext-setup") else "dashboard"
+    expected = "extension" if args.action in ("ext-ap", "ext-setup", "ext-resume") else "dashboard"
     if role.get("role") != expected:
         raise ValueError("请连接副板。" if expected == "extension" else "请连接已更新固件的 Kiki 主板。")
     if args.action in ("ext-ap", "ext-setup"):
@@ -344,8 +373,13 @@ def extension_command(args, device):
         return setup(device) if args.action == "ext-setup" else 0
     if args.action == "ext-tone":
         return 0 if any(r.startswith("ext_tone ok=1") for r in device.request("EXT TONE")) else 1
-    if args.action == "ext-campus":
-        command = "EXT_WIFI campus"
+    if args.action == "ext-song":
+        return 0 if any(r.startswith("ext_song ok=1") for r in device.request("EXT SONG")) else 1
+    if args.action == "ext-resume":
+        replies = device.request("EXT UPSTREAM RESUME", timeout=5)
+        return 0 if "ext_upstream queued=1" in replies else 1
+    if args.action in ("ext-campus", "ext-hotspot"):
+        command = "EXT_WIFI " + args.action.removeprefix("ext-")
     else:
         ssid = args.value or input("副板热点名（Kiki-Ext-xxxx）：").strip()
         if not re.fullmatch(r"Kiki-Ext-[0-9a-f]{4}", ssid):
@@ -493,7 +527,8 @@ def main():
                                            "dash", "token", "bemfa", "lang", "demo", "muse",
                                            "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit",
                                            "ext-flash", "ext-setup", "ext-ap", "ext-status", "ext-pair",
-                                           "ext-campus", "ext-tone"))
+                                           "ext-campus", "ext-hotspot", "ext-resume", "ext-tone",
+                                           "ext-song"))
     parser.add_argument("value", nargs="?",
                         help="lang: zh/en；demo: ok/gh_failed/gh_running/server_down/flight/health/off；"
                              "muse: 提醒文字；led: GPIO 号或 off；token/bemfa: clear；sit: status/on/off/range <cm>/demo")

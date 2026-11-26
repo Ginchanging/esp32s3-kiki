@@ -27,6 +27,8 @@ install -m 644 $tmp/ha_setup.py /opt/esp-dash/ha_setup.py
 install -m 644 $tmp/health_watch.py /opt/esp-dash/health_watch.py
 install -d -m 755 /opt/esp-dash/firmware
 [ -e /opt/esp-dash/firmware/.lock ] || install -m 644 /dev/null /opt/esp-dash/firmware/.lock
+install -d -m 755 /opt/esp-dash/firmware-ext
+[ -e /opt/esp-dash/firmware-ext/.lock ] || install -m 644 /dev/null /opt/esp-dash/firmware-ext/.lock
 install -m 644 $tmp/flight_coord_LICENSE.txt /opt/esp-dash/flight_coord_LICENSE.txt
 install -d -m 700 /etc/esp-dash
 for c in ${creds[*]}; do install -m 600 -o root -g root $tmp/cred_\$c /etc/esp-dash/\$c; done

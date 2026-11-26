@@ -2,7 +2,7 @@
 # macOS counterpart of esp.ps1.
 #   ./esp.sh build                 compile the firmware (ESP-IDF v6.1)
 #   ./esp.sh flash                 flash via campus.py (keeps NetID / token / UID in campus_nvs)
-#   ./esp.sh ota [status|cancel|rollback]   publish an update over Wi-Fi (no USB)
+#   ./esp.sh ota [status|cancel|rollback|all]   publish an update over Wi-Fi (no USB); all = extension, then main
 #   ./esp.sh monitor               serial log; Muse alerts are decoded to Chinese
 #   ./esp.sh setup|status|scan|retry|clear     campus Wi-Fi tools (unchanged)
 #   ./esp.sh dash                  dashboard status (token, MQTT, last fetch, heap)
@@ -21,9 +21,10 @@
 #   ./esp.sh wifips on|off         Wi-Fi power save (default off: steadier 3V3, no backlight flicker)
 #   ./esp.sh sit [status|on|off|range 120|demo]  LD2402 seat detection and Kiki's stretch reminder
 #   ./esp.sh mirror                live window of the REAL board (frames over USB, click = touch)
-#   ./esp.sh sim [fixture] [--tool pomodoro|calendar|sit|health]   simulator window (fake data)
+#   ./esp.sh sim [fixture] [--tool pomodoro|calendar|sit|health|wifi]   simulator window (fake data)
 #   ./esp.sh shots                 render all simulator screenshots into shots/
-#   ./esp.sh ext build|flash|setup|ap|status|pair|campus|tone   extension board and dashboard pairing
+#   ./esp.sh ext build|flash|setup|ap|status|pair|campus|hotspot|resume|tone|song
+#   ./esp.sh ext ota [status|cancel]   extension update over Wi-Fi, relayed by the main board
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 IDF="${IDF_PATH:-$HOME/esp/esp-idf-v6.1}"
@@ -47,8 +48,9 @@ case "$action" in
         IDF_COMPONENT_MANAGER=0 idf.py -C ext -B "$ROOT/build-ext" -DSDKCONFIG="$ROOT/build-ext/sdkconfig" \
           -DSDKCONFIG_DEFAULTS="$ROOT/sdkconfig.defaults;$ROOT/ext/sdkconfig.defaults" "$@" build ;;
       flash) campus ext-flash "$@" ;;
-      setup|ap|status|pair|campus|tone) campus "ext-$ext_action" "$@" ;;
-      *) echo 'Usage: ./esp.sh ext build|flash|setup|ap|status|pair|campus|tone' >&2; exit 2 ;;
+      ota) idf_env; python -B scripts/ota.py --ext "$@" ;;
+      setup|ap|status|pair|campus|hotspot|resume|tone|song) campus "ext-$ext_action" "$@" ;;
+      *) echo 'Usage: ./esp.sh ext build|flash|ota|setup|ap|status|pair|campus|hotspot|resume|tone|song' >&2; exit 2 ;;
     esac ;;
   flash) campus flash "$@" ;;
   ota) idf_env; python -B scripts/ota.py "$@" ;;

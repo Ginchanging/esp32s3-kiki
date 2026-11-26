@@ -1,7 +1,7 @@
 /*
  * macOS simulator for the ESP32-S3 desk dashboard.
  *
- * Interactive:  dash_sim [fixtures/ok.json] [--lang zh|en] [--tool pomodoro|calendar|sit|health] [--sit-demo]
+ * Interactive:  dash_sim [fixtures/ok.json] [--lang zh|en] [--tool pomodoro|calendar|sit|health|wifi] [--sit-demo]
  *   mouse = touch (tap Kiki = meow, long-press Kiki = pomodoro), drag to swipe pages
  *   1..9  load the Nth fixture in the same folder      <- / ->  previous / next page (wraps)
  *   s / f / x  CI passed / failed / started            d / u   server down / back up
@@ -18,12 +18,15 @@
  *
  * Headless screenshot (no window):
  *   dash_sim --shot out.bmp --fixture f.json [--page N] [--lang zh|en] [--now EPOCH]
- *            [--tool pomodoro|calendar|sit|health]  (--page 3 opens the toolbox)
+ *            [--tool pomodoro|calendar|sit|health|wifi]  (--page 3 opens the toolbox)
  *            [--muse "text"] [--iphone "text"] [--event] [--scale 2] [--act N] [--night] [--react N]
  *            [--look name] [--ms N]   (--ms: let animations run N ms before the shot)
  *            [--sit-demo]             (labelled desk-break animation)
  *            [--mi-done]              (Mi Home washer-done message + popup)
  *            [--diary day|week]       (Kiki's diary + popup)
+ *            [--wifi-fault auth:5]    (Wi-Fi tool offline explanation, <stage>:<reason>)
+ *            [--ext-ota 42|reboot|done|failed|rolled|mismatch|old]  (extension firmware line)
+ *            [--hotspot-alert new|away]  (hotspot alert message + popup)
  *            [--knob 'turn:1;wait:150;turn:-1;wait:150;turn:1;wait:150;turn:-1']
  *              click|long|release|turn:N|hold:N|wait:MS, separated by semicolons
  *
@@ -53,7 +56,13 @@ static dash_led_timers_t led_timers;
 static int64_t fixture_now;      /* "now" from the fixture, 0 = real clock */
 static int64_t fixture_loaded_ms; /* wall ms when the fixture was loaded */
 static dash_sit_status_t fixture_sit = {.enabled = true, .range_cm = DASH_SIT_RANGE_CM};
-static const char *const tool_names[DASH_TOOL_COUNT] = {"none", "pomodoro", "calendar", "sit", "health"};
+static const char *const tool_names[DASH_TOOL_COUNT] = {"none", "pomodoro", "calendar", "sit", "health", "wifi"};
+static dash_wifi_status_t sim_wifi = {
+    .paired = true, .have_profile = true, .online = true,
+    .extension_known = true, .upstream = true, .list_valid = true, .count = 5,
+    .clients = {{.is_main = true}, {.name = "iPhone"}, {.name = "Kikis-MacBook-Pro-14-inch-2026"},
+                {.name = "iPad"}, {.mac = {0x02, 0x1a, 0x7c, 0x00, 0x3e, 0x91}}},
+};
 static cJSON *calendar_fixture;
 static int64_t calendar_shot_now;
 static bool calendar_update_queued;
@@ -437,6 +446,63 @@ static void mi_request(const char *dev, int on, int bri)
     printf("mi: %s on=%d bri=%d\n", dev, on, bri);
 }
 
+static void wifi_apply(lv_timer_t *timer)
+{
+    bool direct = (intptr_t)lv_timer_get_user_data(timer) != 0;
+    sim_wifi.direct = direct;
+    sim_wifi.extension_known = sim_wifi.upstream = sim_wifi.list_valid = !direct;
+    dash_ui_set_wifi_status(&sim_wifi);
+}
+
+static int hotspot_alert; /* --hotspot-alert: 1 = new device, 2 = turned away */
+
+/* --wifi-fault <stage>:<reason>: offline after a failed check (e.g. auth:5, no_ap:201) */
+static bool sim_wifi_fault(const char *v)
+{
+    static const char *const stages[] = {"idle", "scan_error", "no_ap", "ap_security", "needs_setup",
+                                         "clock", "auth", "dhcp", "https", "online"};
+    char name[16];
+    int reason = 0;
+    if (sscanf(v, "%15[a-z_]:%d", name, &reason) < 1) return false;
+    for (unsigned i = 0; i < sizeof(stages) / sizeof(stages[0]); ++i) {
+        if (strcmp(name, stages[i])) continue;
+        sim_wifi.online = sim_wifi.extension_known = sim_wifi.upstream = sim_wifi.list_valid = false;
+        sim_wifi.check_valid = true;
+        sim_wifi.stage = (uint8_t)i;
+        sim_wifi.reason = (int16_t)reason;
+        sim_wifi.check_timed_out = !reason;
+        sim_wifi.retry_s = 38;
+        return true;
+    }
+    return false;
+}
+
+/* --ext-ota <percent>|reboot|done|failed|rolled|mismatch|old: extension firmware line */
+static bool sim_ext_ota(const char *v)
+{
+    if (!strcmp(v, "mismatch")) sim_wifi.ext_fw = DASH_EXT_FW_MISMATCH;
+    else if (!strcmp(v, "old")) sim_wifi.ext_fw = DASH_EXT_FW_TOO_OLD;
+    else if (!strcmp(v, "reboot")) sim_wifi.ext_ota = DASH_EXT_OTA_REBOOTING;
+    else if (!strcmp(v, "done")) sim_wifi.ext_ota = DASH_EXT_OTA_SUCCEEDED;
+    else if (!strcmp(v, "failed")) sim_wifi.ext_ota = DASH_EXT_OTA_FAILED;
+    else if (!strcmp(v, "rolled")) sim_wifi.ext_ota = DASH_EXT_OTA_ROLLED_BACK;
+    else if (v[0] >= '0' && v[0] <= '9') {
+        sim_wifi.ext_ota = DASH_EXT_OTA_SENDING;
+        sim_wifi.ext_ota_pct = (uint8_t)atoi(v);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool wifi_request(bool direct)
+{
+    lv_timer_t *timer = lv_timer_create(wifi_apply, 800, (void *)(intptr_t)direct);
+    if (!timer) return false;
+    lv_timer_set_repeat_count(timer, 1);
+    return true;
+}
+
 /* ------------------------------------------------------------- headless shot */
 
 static uint16_t shot_fb[DASH_UI_W * DASH_UI_H];
@@ -567,6 +633,7 @@ static bool write_bmp(const char *path, int scale)
 static void select_initial_view(int page, dash_tool_t tool)
 {
     dash_ui_set_sit_status(&fixture_sit);
+    dash_ui_set_wifi_status(&sim_wifi);
     if (tool != DASH_TOOL_NONE) dash_ui_open_tool(tool);
     else dash_ui_set_page(page, false);
 }
@@ -593,6 +660,7 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
     dash_ui_set_mi_cb(mi_request);
     dash_ui_set_calendar_cb(calendar_request);
     dash_ui_set_action_cb(action_request);
+    dash_ui_set_wifi_cb(wifi_request);
     dash_ui_create(disp, lang);
     select_initial_view(page, tool);
     if (muse) {
@@ -638,6 +706,14 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
             dash_ui_update(&state, now);
             dash_ui_show_agent(&state.muse[0], 0);
         }
+    }
+    if (hotspot_alert) {
+        dash_muse_msg_t m;
+        if (hotspot_alert == 1) dash_ui_hotspot_msg(false, "iPad", 3, now, &m);
+        else dash_ui_hotspot_msg(true, "02:1A:7C:00:3E:91", 5, now, &m);
+        dash_msg_push(&state, (dash_msg_src_t)m.src, (dash_msg_kind_t)m.kind, m.project, m.text, now);
+        dash_ui_update(&state, now);
+        dash_ui_show_agent(&state.muse[0], 0);
     }
     if (diary) {
         dash_muse_msg_t m;
@@ -991,6 +1067,7 @@ static int run_interactive(const char *fixture, int page, dash_tool_t tool, dash
     dash_ui_set_mi_cb(mi_request);
     dash_ui_set_calendar_cb(calendar_request);
     dash_ui_set_action_cb(action_request);
+    dash_ui_set_wifi_cb(wifi_request);
     dash_ui_create(disp, lang);
     select_initial_view(page, tool);
     dash_ui_update(&state, sim_now());
@@ -1088,6 +1165,20 @@ int main(int argc, char **argv)
             run_ms = atoi(v), ++i;
         } else if (!strcmp(a, "--ota") && v) {
             ota_demo = v, ++i;
+        } else if (!strcmp(a, "--hotspot-alert") && v) {
+            hotspot_alert = !strcmp(v, "new") ? 1 : !strcmp(v, "away") ? 2 : 0, ++i;
+        } else if (!strcmp(a, "--wifi-fault") && v) {
+            if (!sim_wifi_fault(v)) {
+                fprintf(stderr, "--wifi-fault expects <stage>:<reason>, e.g. auth:5\n");
+                return 2;
+            }
+            ++i;
+        } else if (!strcmp(a, "--ext-ota") && v) {
+            if (!sim_ext_ota(v)) {
+                fprintf(stderr, "--ext-ota expects a percent, reboot, done, failed, rolled, mismatch or old\n");
+                return 2;
+            }
+            ++i;
         } else if (a[0] != '-') {
             fixture = a;
         } else {

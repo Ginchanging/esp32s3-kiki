@@ -74,6 +74,7 @@ static struct {
     lv_obj_t *tool_menu, *tool_back, *tool_pane[DASH_TOOL_COUNT];
     dash_tool_t tool, tool_focus;
     dash_sit_status_t sit_status;
+    dash_wifi_status_t wifi_status;
     /* home */
     lv_obj_t *wall, *sky, *sun, *moon_bite, *stars[7], *date, *env, *cat_img, *bubble_name, *bubble_text, *night_veil;
     lv_obj_t *chip[4], *chip_icon[4], *chip_val[4];
@@ -301,6 +302,8 @@ static const char *src_name(uint8_t src)
         return "iPhone";
     case DASH_SRC_KIKI:
         return "Kiki";
+    case DASH_SRC_EXT:
+        return dash_tr(S_SRC_EXT);
     default:
         return "Agent";
     }
@@ -334,6 +337,9 @@ static const char *msg_icon(const dash_muse_msg_t *m)
     if (m->src == DASH_SRC_KIKI) {
         return LV_SYMBOL_EDIT; /* Kiki writing her diary */
     }
+    if (m->src == DASH_SRC_EXT) {
+        return LV_SYMBOL_WIFI;
+    }
     switch (m->kind) {
     case DASH_MSG_DONE:
         return LV_SYMBOL_OK;
@@ -350,6 +356,10 @@ static void agent_title(const dash_muse_msg_t *m, char *buf, size_t n)
 {
     if (m->src == DASH_SRC_MIHOME) {
         snprintf(buf, n, "%s", dash_tr(S_MI_POPUP));
+        return;
+    }
+    if (m->src == DASH_SRC_EXT) {
+        snprintf(buf, n, "%s", dash_tr(S_HOTSPOT_POPUP));
         return;
     }
     if (m->src == DASH_SRC_KIKI) {
@@ -631,6 +641,15 @@ static void show_tool_view(void)
         ui.tool_pane[DASH_TOOL_SIT] = NULL;
         dash_sit_ui_destroy();
     }
+    if (ui.tool == DASH_TOOL_WIFI && !ui.tool_pane[DASH_TOOL_WIFI]) {
+        ui.tool_pane[DASH_TOOL_WIFI] = tool_container(ui.tiles[DASH_PAGE_TOOLS]);
+        dash_wifi_ui_create(ui.tool_pane[DASH_TOOL_WIFI]);
+        lv_obj_move_to_index(ui.tool_back, -1);
+    } else if (ui.tool != DASH_TOOL_WIFI && ui.tool_pane[DASH_TOOL_WIFI]) {
+        lv_obj_delete(ui.tool_pane[DASH_TOOL_WIFI]);
+        ui.tool_pane[DASH_TOOL_WIFI] = NULL;
+        dash_wifi_ui_destroy();
+    }
     show(ui.tool_menu, ui.tool == DASH_TOOL_NONE);
     show(ui.tool_back, ui.tool != DASH_TOOL_NONE);
     for (int i = DASH_TOOL_POMODORO; i < DASH_TOOL_COUNT; ++i) {
@@ -639,6 +658,7 @@ static void show_tool_view(void)
     /* Keep list scrolling in the tool, and reserve horizontal tile drags for the menu. */
     lv_obj_set_scrollable(ui.tv, ui.tool == DASH_TOOL_NONE);
     if (ui.tool == DASH_TOOL_SIT) dash_sit_ui_update(&ui.sit_status);
+    if (ui.tool == DASH_TOOL_WIFI) dash_wifi_ui_update(&ui.wifi_status);
 }
 
 static void select_tool(dash_tool_t tool)
@@ -1506,6 +1526,7 @@ static void destroy_pix(void)
     action_close();
     dash_tools_ui_destroy();
     dash_sit_ui_destroy();
+    dash_wifi_ui_destroy();
     dash_health_ui_destroy();
     dash_calendar_ui_destroy();
     dash_season_destroy();
@@ -1527,6 +1548,7 @@ static void build_tools(lv_obj_t *parent)
     ui.tool_menu = tool_container(parent);
     dash_tools_ui_create(ui.tool_menu);
     ui.tool_pane[DASH_TOOL_SIT] = NULL; /* allocate the live readout only while visible */
+    ui.tool_pane[DASH_TOOL_WIFI] = NULL;
     build_pomodoro(ui.tool_pane[DASH_TOOL_POMODORO] = tool_container(parent));
     dash_calendar_ui_create(ui.tool_pane[DASH_TOOL_CALENDAR] = tool_container(parent));
     dash_health_ui_create(ui.tool_pane[DASH_TOOL_HEALTH] = tool_container(parent));
@@ -2741,6 +2763,12 @@ void dash_ui_set_sit_status(const dash_sit_status_t *status)
     if (ui.tool == DASH_TOOL_SIT) dash_sit_ui_update(&ui.sit_status);
 }
 
+void dash_ui_set_wifi_status(const dash_wifi_status_t *status)
+{
+    ui.wifi_status = *status;
+    if (ui.tool == DASH_TOOL_WIFI) dash_wifi_ui_update(&ui.wifi_status);
+}
+
 void dash_ui_set_pomo_cb(dash_ui_pomo_cb_t cb)
 {
     ui.pomo_cb = cb;
@@ -2807,6 +2835,18 @@ static void copy_utf8_cut(char *dst, size_t n, const char *src)
     }
     memcpy(dst, src, len);
     dst[len] = '\0';
+}
+
+void dash_ui_hotspot_msg(bool away, const char *who, unsigned count, int64_t now, dash_muse_msg_t *out)
+{
+    char text[DASH_MUSE_TEXT + 32];
+    if (away) snprintf(text, sizeof(text), dash_tr(S_HOTSPOT_AWAY_FMT), who);
+    else snprintf(text, sizeof(text), dash_tr(S_HOTSPOT_NEW_FMT), who, count, (unsigned)DASH_WIFI_CLIENTS);
+    memset(out, 0, sizeof(*out));
+    out->src = DASH_SRC_EXT;
+    out->kind = away ? DASH_MSG_INFO : DASH_MSG_ATTENTION;
+    out->ts = now;
+    copy_utf8_cut(out->text, sizeof(out->text), text);
 }
 
 void dash_ui_diary_msg(const dash_state_t *st, int64_t now, bool weekly, dash_muse_msg_t *out)

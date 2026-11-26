@@ -85,9 +85,13 @@ void app_main(void)
     cJSON_InitHooks(&json_hooks);
     app_state_init();
     app_ota_init();
+    app_ext_init();
+    app_ext_ota_init();
     static const campus_net_hooks_t hooks = {
         .on_status = on_net_status,
         .on_command = app_cmd_handle,
+        .pause_hotspot_upstream = app_ext_pause_upstream,
+        .route_switch_allowed = app_wifi_switch_allowed,
     };
     campus_net_start(&hooks);
     xTaskCreatePinnedToCore(ui_task, "ui", 8192, NULL, 4, NULL, 1);
@@ -97,5 +101,6 @@ void app_main(void)
     xTaskCreatePinnedToCore(knob_task, "knob", 3072, NULL, 3, NULL, 1);
     xTaskCreatePinnedToCore(sensor_task, "sensor", 3072, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(sit_task, "sit", 3072, NULL, 2, NULL, 1);
-    xTaskCreatePinnedToCore(app_ext_task, "extension", 4096, NULL, 2, NULL, 0);
+    /* 5 KiB: hotspot alerts and KEXI polls run here besides the signed Wi-Fi exchanges. */
+    xTaskCreatePinnedToCore(app_ext_task, "extension", 5120, NULL, 2, NULL, 0);
 }

@@ -1,11 +1,13 @@
 #include <inttypes.h>
 #include <errno.h>
+#include <stddef.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "campus_net.h"
 #include "dash_sit.h"
+#include "esp_event.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
@@ -14,10 +16,12 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "ext_audio.h"
+#include "ext_ota.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "kiki_ext_protocol.h"
+#include "kiki_ext_wifi_auth.h"
 #include "kiki_peripherals.h"
 #include "lwip/sockets.h"
 #include "nvs.h"
@@ -33,10 +37,21 @@ typedef struct {
 static SemaphoreHandle_t lock;
 static esp_netif_t *ap, *station;
 static char ssid[14];
+static char wifi_password[64];
+static kiki_ext_client_t dhcp_names[KIKI_EXT_CLIENTS];
+static uint64_t main_owner; /* learned main-board STA MAC, 0 = not yet known */
+static atomic_uint turned_away;
+static uint8_t away_mac[6]; /* last device turned away, under lock */
+static atomic_bool main_contact; /* an authenticated main-board request since boot */
+static struct {
+    uint64_t owner, expires_ms;
+    uint32_t value[2];
+} wifi_challenge;
 static uint32_t boot_id;
 static atomic_bool listener_ready;
 static atomic_int listener_error;
 static atomic_uint local_replies;
+static bool stopped_reported;
 static struct {
     uint64_t temp_ms;
     int temp_centi, humidity_centi;
@@ -50,6 +65,159 @@ static struct {
 static uint64_t now_ms(void)
 {
     return esp_timer_get_time() / 1000;
+}
+
+static uint64_t mac_owner(const uint8_t mac[6])
+{
+    uint64_t owner = 0;
+    for (int i = 0; i < 6; ++i) owner = (owner << 8) | mac[i];
+    return owner;
+}
+
+static void client_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (base == IP_EVENT) {
+        const ip_event_assigned_ip_to_client_t *got = data;
+        if (got->esp_netif == ap) {
+            kiki_ext_client_t *slot = NULL;
+            for (int i = 0; i < KIKI_EXT_CLIENTS; ++i) {
+                if (!memcmp(dhcp_names[i].mac, got->mac, 6)) {
+                    slot = &dhcp_names[i];
+                    break;
+                }
+                if (!slot && !mac_owner(dhcp_names[i].mac)) slot = &dhcp_names[i];
+            }
+            if (slot) {
+                memcpy(slot->mac, got->mac, 6);
+                strlcpy(slot->name, got->hostname, sizeof(slot->name));
+            }
+        }
+    } else {
+        const wifi_event_ap_stadisconnected_t *left = data;
+        for (int i = 0; i < KIKI_EXT_CLIENTS; ++i) {
+            if (!memcmp(dhcp_names[i].mac, left->mac, 6)) dhcp_names[i] = (kiki_ext_client_t){0};
+        }
+    }
+    xSemaphoreGive(lock);
+}
+
+/* softAP admits KIKI_EXT_CLIENTS stations. Once the main board is known, any
+ * other device that would take its place is sent away right after joining. */
+static void admit_client(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    const wifi_event_ap_staconnected_t *joined = data;
+    static wifi_sta_list_t stations; /* only the event loop task runs this */
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const uint64_t reserved = main_owner;
+    xSemaphoreGive(lock);
+    const uint64_t newcomer = mac_owner(joined->mac);
+    if (!reserved || newcomer == reserved || esp_wifi_ap_get_sta_list(&stations) != ESP_OK) return;
+    int others = 0;
+    bool listed = false;
+    for (int i = 0; i < stations.num; ++i) {
+        const uint64_t mac = mac_owner(stations.sta[i].mac);
+        listed |= mac == newcomer;
+        others += mac != reserved;
+    }
+    if (!listed) ++others;
+    if (others < KIKI_EXT_CLIENTS) return;
+    esp_wifi_deauth_sta(joined->aid);
+    xSemaphoreTake(lock, portMAX_DELAY);
+    memcpy(away_mac, joined->mac, sizeof(away_mac));
+    atomic_fetch_add(&turned_away, 1);
+    xSemaphoreGive(lock);
+}
+
+/* Only the main board signs Wi-Fi requests with the hotspot password. Keep its
+ * MAC across restarts so its place is held before it reconnects. */
+static void remember_main(uint64_t owner)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const bool changed = owner && owner != main_owner;
+    if (changed) main_owner = owner;
+    xSemaphoreGive(lock);
+    if (!changed) return;
+    nvs_handle_t settings;
+    esp_err_t err = nvs_open_from_partition(CAMPUS_NVS_PARTITION, "dash", NVS_READWRITE, &settings);
+    if (err == ESP_OK) {
+        err = nvs_set_u64(settings, "ext_main", owner);
+        if (err == ESP_OK) err = nvs_commit(settings);
+        nvs_close(settings);
+    }
+    printf(PREFIX "ext_main learned=1 saved=%d err=%s\n", err == ESP_OK, esp_err_to_name(err));
+}
+
+static uint64_t wifi_clients(kiki_ext_wifi_reply_t *reply, uint32_t from, uint32_t *flags)
+{
+    wifi_sta_list_t stations;
+    if (esp_wifi_ap_get_sta_list(&stations) != ESP_OK || stations.num > KIKI_EXT_CLIENTS) return 0;
+    *flags |= KIKI_EXT_WIFI_LIST;
+    reply->count = htonl(stations.num);
+    if (!stations.num) return 0;
+
+    esp_netif_pair_mac_ip_t pairs[KIKI_EXT_CLIENTS] = {0};
+    xSemaphoreTake(lock, portMAX_DELAY);
+    for (int i = 0; i < stations.num; ++i) {
+        const uint8_t *mac = stations.sta[i].mac;
+        memcpy(reply->clients[i].mac, mac, 6);
+        memcpy(pairs[i].mac, mac, 6);
+        for (int j = 0; j < KIKI_EXT_CLIENTS; ++j) {
+            if (!memcmp(dhcp_names[j].mac, mac, 6)) {
+                strlcpy(reply->clients[i].name, dhcp_names[j].name, KIKI_EXT_HOSTNAME);
+                break;
+            }
+        }
+    }
+    xSemaphoreGive(lock);
+    if (esp_netif_dhcps_get_clients_by_mac(ap, stations.num, pairs) != ESP_OK) return 0;
+    for (int i = 0; i < stations.num; ++i) {
+        if (pairs[i].ip.addr == from) return mac_owner(pairs[i].mac);
+    }
+    return 0;
+}
+
+static bool reply_wifi(kiki_ext_wifi_request_t *request, uint32_t from, kiki_ext_wifi_reply_t *reply)
+{
+    if (ntohl(request->magic) != KIKI_EXT_WIFI_MAGIC ||
+        !kiki_ext_wifi_auth(wifi_password, request, offsetof(kiki_ext_wifi_request_t, auth),
+                           request->auth, true)) return false;
+    uint32_t cmd = ntohl(request->command);
+    if (cmd < KIKI_EXT_WIFI_STATUS || cmd > KIKI_EXT_WIFI_RESUME) return false;
+
+    *reply = (kiki_ext_wifi_reply_t){.magic = request->magic, .nonce = request->nonce};
+    uint32_t flags = 0;
+    uint64_t owner = wifi_clients(reply, from, &flags);
+    remember_main(owner);
+    if (cmd == KIKI_EXT_WIFI_CHALLENGE && owner) {
+        wifi_challenge.owner = owner;
+        wifi_challenge.expires_ms = now_ms() + 5000;
+        esp_fill_random(wifi_challenge.value, sizeof(wifi_challenge.value));
+        memcpy(reply->challenge, wifi_challenge.value, sizeof(reply->challenge));
+        flags |= KIKI_EXT_WIFI_ACCEPTED;
+    } else if ((cmd == KIKI_EXT_WIFI_PAUSE || cmd == KIKI_EXT_WIFI_RESUME) &&
+               owner && owner == wifi_challenge.owner && now_ms() < wifi_challenge.expires_ms &&
+               !memcmp(request->challenge, wifi_challenge.value, sizeof(request->challenge))) {
+        wifi_challenge.owner = 0;
+        if (campus_net_request_hold(owner, cmd == KIKI_EXT_WIFI_PAUSE)) flags |= KIKI_EXT_WIFI_ACCEPTED;
+    }
+    if (owner) atomic_store(&main_contact, true);
+    campus_upstream_hold_t hold = campus_net_upstream_hold();
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bool routing = state.routing;
+    memcpy(reply->away_mac, away_mac, sizeof(reply->away_mac));
+    reply->away_count = htonl(atomic_load(&turned_away));
+    xSemaphoreGive(lock);
+    if (campus_net_online()) flags |= KIKI_EXT_WIFI_UPSTREAM;
+    if (hold.owner) flags |= KIKI_EXT_WIFI_HELD;
+    if (owner && owner == hold.owner) flags |= KIKI_EXT_WIFI_MINE;
+    bool stopped = hold.stopped && !hold.pending && !routing && !campus_net_online();
+    if (stopped) flags |= KIKI_EXT_WIFI_STOPPED;
+    if (stopped && !stopped_reported) printf(PREFIX "ext_upstream held=1 stopped=1\n");
+    stopped_reported = stopped;
+    reply->flags = htonl(flags);
+    return kiki_ext_wifi_auth(wifi_password, reply, offsetof(kiki_ext_wifi_reply_t, auth),
+                             reply->auth, false);
 }
 
 static void sensor_report(esp_err_t err, uint8_t addr, unsigned failures, uint64_t now,
@@ -160,14 +328,31 @@ static void serve(int fd)
     esp_err_t tone_result = ESP_OK;
     for (;;) {
         /* Read an extra byte so oversized packets cannot look like requests. */
-        union { kiki_ext_request_t request; uint8_t bytes[sizeof(kiki_ext_request_t) + 1]; } in;
+        union {
+            kiki_ext_request_t request;
+            kiki_ext_wifi_request_t wifi;
+            uint8_t bytes[sizeof(kiki_ext_wifi_request_t) + 1];
+        } in;
         struct sockaddr_in from;
         socklen_t from_len = sizeof(from);
         int len = recvfrom(fd, in.bytes, sizeof(in.bytes), 0, (struct sockaddr *)&from, &from_len);
         if (len < 0) return;
+        if (len == sizeof(in.wifi)) {
+            kiki_ext_wifi_reply_t reply;
+            if (reply_wifi(&in.wifi, from.sin_addr.s_addr, &reply)) {
+                sendto(fd, &reply, sizeof(reply), 0, (struct sockaddr *)&from, from_len);
+            }
+            continue;
+        }
+        if (len == sizeof(in.request) && ntohl(in.request.magic) == KIKI_EXT_INFO_MAGIC) {
+            kiki_ext_info_t info = {.magic = in.request.magic, .nonce = in.request.nonce};
+            ext_ota_fill_info(&info, boot_id);
+            sendto(fd, &info, sizeof(info), 0, (struct sockaddr *)&from, from_len);
+            continue;
+        }
         if (len != sizeof(in.request) || ntohl(in.request.magic) != KIKI_EXT_MAGIC) continue;
         uint32_t command = ntohl(in.request.command);
-        if (command != KIKI_EXT_POLL && command != KIKI_EXT_TONE) continue;
+        if (command != KIKI_EXT_POLL && command != KIKI_EXT_TONE && command != KIKI_EXT_SONG) continue;
         kiki_ext_reply_t reply = {.magic = htonl(KIKI_EXT_MAGIC), .nonce = in.request.nonce};
         if (command == KIKI_EXT_TONE) {
             uint64_t now = now_ms();
@@ -178,6 +363,7 @@ static void serve(int fd)
             }
             reply.result = htonl(in.request.nonce == last_tone ? tone_result : ESP_ERR_INVALID_STATE);
         }
+        if (command == KIKI_EXT_SONG) reply.result = htonl(ext_start_song());
         fill_reply(&reply);
         if (sendto(fd, &reply, sizeof(reply), 0, (struct sockaddr *)&from, from_len) == sizeof(reply)) {
             atomic_fetch_add(&local_replies, 1);
@@ -229,7 +415,7 @@ static bool init_softap(void)
     uint8_t mac[6];
     ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP));
     snprintf(ssid, sizeof(ssid), "Kiki-Ext-%02x%02x", mac[4], mac[5]);
-    wifi_config_t config = {.ap = {.channel = 1, .max_connection = 2,
+    wifi_config_t config = {.ap = {.channel = 1, .max_connection = KIKI_EXT_CLIENTS,
         .authmode = WIFI_AUTH_WPA2_PSK, .pmf_cfg = {.capable = true}}};
     nvs_handle_t settings;
     if (nvs_open_from_partition(CAMPUS_NVS_PARTITION, "dash", NVS_READONLY, &settings) != ESP_OK) {
@@ -237,6 +423,8 @@ static bool init_softap(void)
     }
     size_t len = sizeof(config.ap.password);
     esp_err_t err = nvs_get_str(settings, "ext_ap", (char *)config.ap.password, &len);
+    uint64_t learned = 0;
+    if (nvs_get_u64(settings, "ext_main", &learned) == ESP_OK) main_owner = learned;
     nvs_close(settings);
     if (err != ESP_OK || len < 9 || len > 64) {
         clear_password((char *)config.ap.password, sizeof(config.ap.password));
@@ -255,11 +443,17 @@ static bool init_softap(void)
     config.ap.ssid_len = strlen(ssid);
     memcpy(config.ap.ssid, ssid, config.ap.ssid_len);
     err = esp_wifi_set_config(WIFI_IF_AP, &config);
+    if (err == ESP_OK) memcpy(wifi_password, config.ap.password, len);
     clear_password((char *)config.ap.password, sizeof(config.ap.password));
     ESP_ERROR_CHECK(err);
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ASSIGNED_IP_TO_CLIENT, client_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, client_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED, admit_client, NULL));
     ESP_ERROR_CHECK(xTaskCreate(router_task, "router", 4096, NULL, 3, NULL) == pdPASS ?
                     ESP_OK : ESP_ERR_NO_MEM);
-    ESP_ERROR_CHECK(xTaskCreate(local_task, "ext_local", 4096, NULL, 3, NULL) == pdPASS ?
+    ext_ota_start(ap, wifi_password);
+    /* Wider Wi-Fi replies and the one-time NVS write for the learned main board. */
+    ESP_ERROR_CHECK(xTaskCreate(local_task, "ext_local", 6144, NULL, 3, NULL) == pdPASS ?
                     ESP_OK : ESP_ERR_NO_MEM);
     return true;
 }
@@ -300,25 +494,45 @@ static bool command(char *line)
         xSemaphoreTake(lock, portMAX_DELAY);
         bool routing = state.routing, overlap = state.overlap;
         xSemaphoreGive(lock);
-        printf(PREFIX "ext role=extension ssid=%s ap=%d clients=%d upstream=%d napt=%d overlap=%d ip=%s "
+        campus_upstream_hold_t hold = campus_net_upstream_hold();
+        xSemaphoreTake(lock, portMAX_DELAY);
+        bool main_known = main_owner != 0;
+        xSemaphoreGive(lock);
+        printf(PREFIX "ext role=extension ssid=%s ap=%d clients=%d max=%d main=%d away=%u "
+               "upstream=%d napt=%d overlap=%d ip=%s "
+               "held=%d stopped=%d pending=%d "
                "temp_age_ms=%" PRIu32 " temp_centi=%" PRId32 " humidity_centi=%" PRIu32
                " radar_baud=%" PRIu32 " radar_cm=%d udp=%d udp_err=%d replies=%u\n",
-               ssid, ap != NULL, clients.num, campus_net_online(), routing, overlap, KIKI_EXT_IP,
+               ssid, ap != NULL, clients.num, KIKI_EXT_CLIENTS, main_known, atomic_load(&turned_away),
+               campus_net_online(), routing, overlap, KIKI_EXT_IP,
+               hold.owner != 0, hold.stopped && !routing && !campus_net_online(), hold.pending,
                ntohl(snapshot.temp_age_ms), (int32_t)ntohl(snapshot.temp_centi),
                ntohl(snapshot.humidity_centi), ntohl(snapshot.radar_baud),
                snapshot.radar_count ? (int)ntohl(snapshot.radar[ntohl(snapshot.radar_count) - 1].distance_cm) : -1,
                atomic_load(&listener_ready), atomic_load(&listener_error), atomic_load(&local_replies));
+    } else if (!strcmp(line, "EXT UPSTREAM RESUME")) {
+        bool queued = ap && campus_net_request_hold(UINT64_MAX, false);
+        printf(PREFIX "ext_upstream queued=%d\n", queued);
     } else if (!strncmp(line, "EXT AP ", 7)) {
         esp_err_t err = save_ap_password(line + 7);
         printf(PREFIX "ext_ap saved=%d err=%s\n", err == ESP_OK, esp_err_to_name(err));
     } else if (!strcmp(line, "EXT REBOOT")) {
         printf(PREFIX "done\n");
+        if (ap) esp_wifi_deauth_sta(0); /* see drop_clients() in ext_ota.c */
         vTaskDelay(pdMS_TO_TICKS(300));
         esp_restart();
     } else {
         return false;
     }
     return true;
+}
+
+/* A relayed image is kept once the hotspot serves the main board again and the
+ * campus upstream works (unless no NetID is saved, as during provisioning). */
+static bool relayed_image_healthy(void)
+{
+    return atomic_load(&listener_ready) && atomic_load(&main_contact) &&
+           (campus_net_online() || !campus_net_has_profile());
 }
 
 void app_main(void)
@@ -334,11 +548,6 @@ void app_main(void)
                     ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(xTaskCreate(kiki_radar_task, "ld2402", 3072, (void *)&radar, 2, NULL) == pdPASS ?
                     ESP_OK : ESP_ERR_NO_MEM);
-    /* Normal USB updates use pending verification. First-time provisioning can be offline. */
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t boot;
-    if (esp_ota_get_state_partition(running, &boot) == ESP_OK && boot == ESP_OTA_IMG_PENDING_VERIFY) {
-        while (!campus_net_storage_ready()) vTaskDelay(pdMS_TO_TICKS(100));
-        ESP_ERROR_CHECK(esp_ota_mark_app_valid_cancel_rollback());
-    }
+    while (!campus_net_storage_ready()) vTaskDelay(pdMS_TO_TICKS(100));
+    ext_ota_boot(relayed_image_healthy);
 }

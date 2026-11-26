@@ -109,6 +109,7 @@ typedef enum {
     DASH_SRC_MIHOME,
     DASH_SRC_KIKI, /* Kiki's own diary / weekly report */
     DASH_SRC_IPHONE,
+    DASH_SRC_EXT, /* extension board hotspot alerts; append new sources after this */
 } dash_msg_src_t;
 typedef enum { DASH_MSG_INFO = 0, DASH_MSG_DONE, DASH_MSG_ATTENTION, DASH_MSG_ERROR } dash_msg_kind_t;
 

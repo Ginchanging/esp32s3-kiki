@@ -14,13 +14,13 @@ import dashd
 from ota import OTAStore, install_release, firmware_info, atomic_json
 
 
-def image(elf="1" * 64, version="ota1-unit", chip=9):
+def image(elf="1" * 64, version="ota1-unit", chip=9, project=b"esp_dash"):
     data = bytearray(384)
     data[0], data[3], data[23] = 0xE9, 0x40, 1
     struct.pack_into("<H", data, 12, chip)
     struct.pack_into("<I", data, 32, 0xABCD5432)
     data[48:48 + len(version)] = version.encode()
-    data[80:89] = b"esp_dash\0"
+    data[80:80 + len(project) + 1] = project + b"\0"
     data[176:208] = bytes.fromhex(elf)
     return bytes(data) + hashlib.sha256(data).digest()
 
@@ -178,6 +178,98 @@ class EndpointTest(StoreTest):
             self.assertEqual(code, 200)
             self.assertLess(len(raw), 2048)
             self.assertIsInstance(json.loads(raw)["update"], dict)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
+class ExtensionStoreTest(unittest.TestCase):
+    """Extension images live in their own store; the main board relays them."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        for name in ("main", "ext"):
+            (self.root / name).mkdir()
+            (self.root / name / ".lock").touch()
+        self.main = OTAStore(self.root / "main", self.root / "main.json")
+        self.ext = OTAStore(self.root / "ext", self.root / "ext.json", kind="ext")
+        self.device = {"device": "8c45988ac20c", "layout": "dual6-v1", "elf_sha256": "0" * 64,
+                       "slot": "ota_0", "verified": True}
+        self.ext.check(self.device)
+        self.ext_path = self.root / "ext.bin"
+        self.ext_path.write_bytes(image("2" * 64, "ext1-unit", project=b"kiki_extension"))
+        self.main_path = self.root / "main.bin"
+        self.main_path.write_bytes(image())
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_stores_never_accept_each_others_images(self):
+        with self.assertRaises(ValueError):
+            install_release(self.ext, self.main_path)
+        with self.assertRaises(ValueError):
+            install_release(self.main, self.ext_path)
+        self.assertEqual(install_release(self.ext, self.ext_path)["project"], "kiki_extension")
+
+    def test_extension_test_image_needs_opt_in(self):
+        self.ext_path.write_bytes(image("2" * 64, "ext1-test-unit", project=b"kiki_extension"))
+        with self.assertRaises(ValueError):
+            install_release(self.ext, self.ext_path)
+        self.assertTrue(install_release(self.ext, self.ext_path, allow_test=True)["test"])
+
+    def test_relayed_update_offer_and_rollback_report(self):
+        m = install_release(self.ext, self.ext_path)
+        job = self.ext.publish(m["sha256"])
+        offer = self.ext.check(self.device)["update"]
+        self.assertEqual(offer["job_id"], job["job_id"])
+        self.assertEqual(offer["path"], f"/api/device/ext-ota/images/{m['sha256']}.bin")
+        for stage in ("downloading", "verifying", "rebooting"):
+            self.ext.report({**self.device, "job_id": job["job_id"], "stage": stage})
+        self.ext.report({**self.device, "job_id": job["job_id"], "stage": "rolled_back", "error": "boot_rollback"})
+        self.assertEqual(self.ext.status()["job"]["stage"], "rolled_back")
+        self.assertIsNone(self.ext.check(self.device)["update"])
+        self.assertEqual(self.main.status()["devices"], {})
+
+    def test_success_requires_the_new_image_running_and_verified(self):
+        m = install_release(self.ext, self.ext_path)
+        job = self.ext.publish(m["sha256"])
+        self.ext.report({**self.device, "job_id": job["job_id"], "stage": "downloading"})
+        with self.assertRaises(ValueError):
+            self.ext.report({**self.device, "job_id": job["job_id"], "stage": "succeeded"})
+        running = {**self.device, "elf_sha256": m["elf_sha256"]}
+        self.ext.report({**running, "job_id": job["job_id"], "stage": "succeeded"})
+        self.assertEqual(self.ext.status()["job"]["stage"], "succeeded")
+
+
+class ExtensionEndpointTest(ExtensionStoreTest):
+    def test_extension_routes_use_only_the_extension_store(self):
+        m = install_release(self.ext, self.ext_path)
+        hub = dashd.Hub("x/y", [], None)
+        hub.ota, hub.ext_ota = self.main, self.ext
+        server = ThreadingHTTPServer(("127.0.0.1", 0), dashd.make_handler(hub, "test-token", {}))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def call(method, path, body=None, token="test-token"):
+                conn = http.client.HTTPConnection(*server.server_address, timeout=3)
+                conn.request(method, path, body=json.dumps(body) if body is not None else None,
+                             headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                response = conn.getresponse()
+                code, data = response.status, response.read()
+                conn.close()
+                return code, data
+            name = m["sha256"] + ".bin"
+            self.assertEqual(call("GET", "/api/device/ext-ota/images/" + name, token="wrong")[0], 401)
+            self.assertEqual(call("GET", "/api/device/ext-ota/images/" + name), (200, self.ext_path.read_bytes()))
+            self.assertEqual(call("GET", "/api/device/ota/images/" + name)[0], 404)
+            self.assertEqual(call("POST", "/api/device/ext-ota/check", self.device, token="wrong")[0], 401)
+            self.ext.publish(m["sha256"])
+            code, raw = call("POST", "/api/device/ext-ota/check", self.device)
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(raw)["update"]["project"], "kiki_extension")
+            code, raw = call("POST", "/api/device/ota/check", self.device)
+            self.assertEqual((code, json.loads(raw)["update"]), (200, None))
         finally:
             server.shutdown()
             server.server_close()

@@ -47,6 +47,13 @@ static uint32_t tick_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+/* Internal RAM must stay free for AES-DMA bounce buffers (TLS and PEAP). */
+static void *pixel_alloc(size_t bytes)
+{
+    void *p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
 static size_t rle_encode(const uint16_t *px, size_t n, uint8_t *out)
 {
     size_t o = 0, i = 0;
@@ -317,6 +324,9 @@ void ui_task(void *arg)
     dash_ui_set_mi_cb(app_request_mi); /* taps on the 米家 page; the fetch task sends them */
     dash_ui_set_calendar_cb(app_request_calendar);
     dash_ui_set_action_cb(app_request_action);
+    dash_ui_set_wifi_cb(app_wifi_request);
+    /* malloc keeps blocks up to 4 KiB internal; a 32x32 icon is exactly that. */
+    dash_ui_set_pixel_alloc(pixel_alloc, heap_caps_free);
     app_ota_ui_startup("ui_build");
     dash_ui_create(disp, lang == DASH_LANG_EN ? DASH_LANG_EN : DASH_LANG_ZH);
     dash_ui_set_lang_cb(save_lang);
@@ -453,6 +463,9 @@ void ui_task(void *arg)
             dash_sit_status_t sit_status;
             app_sit_get_status(&sit_status);
             dash_ui_set_sit_status(&sit_status);
+            dash_wifi_status_t wifi_status;
+            app_wifi_get_status(&wifi_status);
+            dash_ui_set_wifi_status(&wifi_status);
         }
 
         int64_t t0 = esp_timer_get_time();

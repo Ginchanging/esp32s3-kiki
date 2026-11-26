@@ -2,12 +2,24 @@
 
 #include <string.h>
 
+#include "dash_ui.h"
 #include "sprites/dash_sprites.h"
+
+static void *(*pixel_alloc)(size_t);
+static void (*pixel_free)(void *);
+
+void dash_ui_set_pixel_alloc(void *(*alloc)(size_t bytes), void (*release)(void *ptr))
+{
+    bool both = alloc && release;
+    pixel_alloc = both ? alloc : NULL;
+    pixel_free = both ? release : NULL;
+}
 
 bool dash_pix_create(dash_pix_t *p, lv_obj_t *parent, int w, int h)
 {
     memset(p, 0, sizeof(*p));
-    p->px = lv_malloc((size_t)w * h * 4);
+    size_t bytes = (size_t)w * h * 4;
+    p->px = pixel_alloc ? pixel_alloc(bytes) : lv_malloc(bytes);
     if (!p->px) {
         return false;
     }
@@ -29,7 +41,8 @@ bool dash_pix_create(dash_pix_t *p, lv_obj_t *parent, int w, int h)
 void dash_pix_destroy(dash_pix_t *p)
 {
     if (p->px) {
-        lv_free(p->px);
+        if (pixel_free) pixel_free(p->px);
+        else lv_free(p->px);
     }
     memset(p, 0, sizeof(*p));
 }

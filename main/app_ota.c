@@ -42,7 +42,7 @@ static char elf_sha[65], device_id[13];
 static int64_t next_check;
 static bool boot_pending;
 
-static void hex(const uint8_t *src, size_t n, char *dst)
+void app_hex(const uint8_t *src, size_t n, char *dst)
 {
     static const char digits[] = "0123456789abcdef";
     for (size_t i = 0; i < n; ++i) {
@@ -52,7 +52,7 @@ static void hex(const uint8_t *src, size_t n, char *dst)
     dst[n * 2] = 0;
 }
 
-static bool hex_string(const char *s, size_t n)
+bool app_hex_string(const char *s, size_t n)
 {
     if (!s || strlen(s) != n) return false;
     for (size_t i = 0; i < n; ++i)
@@ -147,9 +147,9 @@ static void verifier(void *unused)
 
 void app_ota_init(void)
 {
-    hex(esp_app_get_description()->app_elf_sha256, 32, elf_sha);
+    app_hex(esp_app_get_description()->app_elf_sha256, 32, elf_sha);
     uint8_t mac[6];
-    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) hex(mac, 6, device_id);
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) app_hex(mac, 6, device_id);
     esp_ota_img_states_t image_state;
     boot_pending = esp_ota_get_state_partition(esp_ota_get_running_partition(), &image_state) == ESP_OK &&
                    image_state == ESP_OTA_IMG_PENDING_VERIFY;
@@ -173,7 +173,25 @@ void app_ota_ui_startup(const char *stage) { atomic_store(&ui_startup, stage); }
 void app_ota_ui_tick(void) { atomic_store(&ui_heartbeat, (uint32_t)(esp_timer_get_time() / 1000)); }
 void app_ota_ui_presented(uint8_t number) { atomic_store(&presented, number); }
 
-static const char *string(const cJSON *obj, const char *key)
+_Static_assert(APP_IMAGE_HEAD == sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) +
+               sizeof(esp_app_desc_t), "image head size");
+
+bool app_image_head_ok(const uint8_t head[APP_IMAGE_HEAD], const char *project, const char *prefix,
+                       const char *elf_hex)
+{
+    esp_image_header_t image;
+    esp_app_desc_t desc;
+    memcpy(&image, head, sizeof(image));
+    memcpy(&desc, head + sizeof(image) + sizeof(esp_image_segment_header_t), sizeof(desc));
+    char image_elf[65];
+    app_hex(desc.app_elf_sha256, 32, image_elf);
+    return image.magic == ESP_IMAGE_HEADER_MAGIC && image.chip_id == ESP_CHIP_ID_ESP32S3 &&
+           image.spi_size == ESP_IMAGE_FLASH_SIZE_16MB && desc.magic_word == ESP_APP_DESC_MAGIC_WORD &&
+           !strncmp(desc.project_name, project, sizeof(desc.project_name)) &&
+           !strncmp(desc.version, prefix, strlen(prefix)) && !strcmp(image_elf, elf_hex);
+}
+
+const char *app_json_str(const cJSON *obj, const char *key)
 {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
     return cJSON_IsString(v) ? v->valuestring : "";
@@ -232,7 +250,6 @@ static void download(const char *token, const char *digest, const char *target_e
     }
     record.phase = 1;
     if (!save_record()) { error = "storage"; goto done; }
-    state(DASH_OTA_DOWNLOADING, 0, size, 0);
     char url[160], auth[96];
     snprintf(url, sizeof(url), DASH_HUB_BASE "/api/device/ota/images/%s.bin", digest);
     esp_http_client_config_t cfg = {.url = url, .cert_pem = hub_pem_start,
@@ -248,22 +265,15 @@ static void download(const char *token, const char *digest, const char *target_e
     if (esp_http_client_fetch_headers(client) != size || esp_http_client_get_status_code(client) != 200 ||
         esp_http_client_is_chunked_response(client)) { error = "http_length"; goto done; }
     int prefix = 0;
-    const int header_size = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);
-    while (prefix < header_size) {
-        int n = esp_http_client_read(client, buffer + prefix, header_size - prefix);
+    while (prefix < APP_IMAGE_HEAD) {
+        int n = esp_http_client_read(client, buffer + prefix, APP_IMAGE_HEAD - prefix);
         if (n <= 0) goto done;
         prefix += n;
     }
-    esp_image_header_t image;
-    esp_app_desc_t desc;
-    memcpy(&image, buffer, sizeof(image));
-    memcpy(&desc, buffer + sizeof(image) + sizeof(esp_image_segment_header_t), sizeof(desc));
-    char image_elf[65];
-    hex(desc.app_elf_sha256, 32, image_elf);
-    if (image.magic != ESP_IMAGE_HEADER_MAGIC || image.chip_id != ESP_CHIP_ID_ESP32S3 ||
-        image.spi_size != ESP_IMAGE_FLASH_SIZE_16MB || desc.magic_word != ESP_APP_DESC_MAGIC_WORD ||
-        memcmp(desc.project_name, "esp_dash\0", 9) || memcmp(desc.version, "ota1-", 5) ||
-        strcmp(image_elf, target_elf)) { error = "incompatible_image"; goto done; }
+    if (!app_image_head_ok((const uint8_t *)buffer, "esp_dash", "ota1-", target_elf)) {
+        error = "incompatible_image";
+        goto done;
+    }
     if (esp_ota_begin(partition, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK) { error = "flash_begin"; goto done; }
     begun = true;
     if (psa_crypto_init() != PSA_SUCCESS || psa_hash_setup(&hash, PSA_ALG_SHA_256) != PSA_SUCCESS) {
@@ -306,7 +316,7 @@ static void download(const char *token, const char *digest, const char *target_e
         error = "hash_finish";
         goto done;
     }
-    hex(sum, 32, sum_hex);
+    app_hex(sum, 32, sum_hex);
     if (strcmp(sum_hex, digest)) { error = "sha256"; goto done; }
     esp_err_t end = esp_ota_end(handle);
     begun = false;
@@ -331,8 +341,8 @@ void app_ota_poll(const char *token, char *scratch, int capacity)
         size_t n = sizeof(record);
         bool found = app_nvs_get_blob("dash", "ota_job", &record, &n) == ESP_OK;
         record.job[32] = record.target[64] = record.error[47] = 0;
-        if (!found || n != sizeof(record) || record.magic != RECORD_MAGIC || !hex_string(record.job, 32) ||
-            !hex_string(record.target, 64)) memset(&record, 0, sizeof(record));
+        if (!found || n != sizeof(record) || record.magic != RECORD_MAGIC || !app_hex_string(record.job, 32) ||
+            !app_hex_string(record.target, 64)) memset(&record, 0, sizeof(record));
         record_loaded = true;
         resolving_boot = record.phase == 1 || record.phase == 2;
         if (resolving_boot && strcmp(record.target, elf_sha)) {
@@ -340,7 +350,7 @@ void app_ota_poll(const char *token, char *scratch, int capacity)
             esp_app_desc_t desc;
             char invalid_elf[65] = "";
             if (invalid && esp_ota_get_partition_description(invalid, &desc) == ESP_OK)
-                hex(desc.app_elf_sha256, 32, invalid_elf);
+                app_hex(desc.app_elf_sha256, 32, invalid_elf);
             finish(!strcmp(invalid_elf, record.target) ? DASH_OTA_ROLLED_BACK : DASH_OTA_FAILED,
                    !strcmp(invalid_elf, record.target) ? "boot_rollback" : "interrupted");
             resolving_boot = false;
@@ -353,7 +363,7 @@ void app_ota_poll(const char *token, char *scratch, int capacity)
     }
     if (now < next_check || !device_id[0]) return;
     next_check = now + 30000;
-    if (hex_string(record.job, 32) && record.phase >= 16 && !record.acknowledged) {
+    if (app_hex_string(record.job, 32) && record.phase >= 16 && !record.acknowledged) {
         const char *stage = record.phase == DASH_OTA_SUCCEEDED + 16 ? "succeeded" :
                             record.phase == DASH_OTA_ROLLED_BACK + 16 ? "rolled_back" : "failed";
         int result = report(token, stage, record.error, scratch, capacity);
@@ -362,7 +372,7 @@ void app_ota_poll(const char *token, char *scratch, int capacity)
             save_record();
         } else { next_check = now + 5000; return; }
     }
-    if (boot_pending && !atomic_load(&verified) && hex_string(record.job, 32)) {
+    if (boot_pending && !atomic_load(&verified) && app_hex_string(record.job, 32)) {
         char reason[48];
         report(token, "validating", verify_waiting_for(now, reason, sizeof(reason)), scratch, capacity);
     }
@@ -374,20 +384,25 @@ void app_ota_poll(const char *token, char *scratch, int capacity)
     cJSON *root = cJSON_ParseWithLength(scratch, (size_t)len);
     const cJSON *m = cJSON_GetObjectItemCaseSensitive(root, "update");
     if (!cJSON_IsObject(m) || !atomic_load(&verified)) { cJSON_Delete(root); return; }
-    const char *job = string(m, "job_id"), *digest = string(m, "sha256"), *elf = string(m, "elf_sha256");
+    const char *job = app_json_str(m, "job_id"), *digest = app_json_str(m, "sha256"), *elf = app_json_str(m, "elf_sha256");
     const cJSON *size = cJSON_GetObjectItemCaseSensitive(m, "size");
     const cJSON *schema = cJSON_GetObjectItemCaseSensitive(m, "schema");
-    bool valid = hex_string(job, 32) && hex_string(digest, 64) && hex_string(elf, 64) &&
+    bool valid = app_hex_string(job, 32) && app_hex_string(digest, 64) && app_hex_string(elf, 64) &&
         cJSON_IsNumber(schema) && schema->valuedouble == 1 &&
-        !strcmp(string(m, "layout"), OTA_LAYOUT) && !strcmp(string(m, "chip"), "esp32s3") &&
-        !strcmp(string(m, "project"), "esp_dash") && !strncmp(string(m, "version"), "ota1-", 5) &&
+        !strcmp(app_json_str(m, "layout"), OTA_LAYOUT) && !strcmp(app_json_str(m, "chip"), "esp32s3") &&
+        !strcmp(app_json_str(m, "project"), "esp_dash") && !strncmp(app_json_str(m, "version"), "ota1-", 5) &&
         cJSON_IsNumber(size) && size->valuedouble == size->valueint && size->valueint >= 320 &&
         size->valueint <= OTA_SLOT_SIZE;
     if (!valid || !strcmp(job, record.job) || !strcmp(elf, elf_sha)) { cJSON_Delete(root); return; }
+    uint32_t bytes = (uint32_t)size->valueint;
+    dash_state_t *s = app_lock();
+    bool can_download = !campus_net_route_pending();
+    if (can_download) s->ota = (dash_ota_status_t){DASH_OTA_DOWNLOADING, 0, bytes, 0};
+    app_unlock(can_download);
+    if (!can_download) { cJSON_Delete(root); next_check = now + 5000; return; }
     char digest_copy[65], elf_copy[65];
     memcpy(digest_copy, digest, 65);
     memcpy(elf_copy, elf, 65);
-    uint32_t bytes = (uint32_t)size->valueint;
     memset(&record, 0, sizeof(record));
     record.magic = RECORD_MAGIC;
     memcpy(record.job, job, 33);

@@ -293,6 +293,7 @@ class Hub:
         self.health = HealthHub(None, {})
         self.device_diagnostics = {}
         self.ota = OTAStore()
+        self.ext_ota = OTAStore(kind="ext")  # extension images, relayed by the main board
 
     def add_event(self, kind, subject):
         # ids are epoch milliseconds so they keep increasing across hub restarts
@@ -1383,7 +1384,9 @@ def make_handler(hub, device_token, agent_tokens):
                 return self.send_json(200, {"ok": True})
             path = urllib.parse.urlsplit(self.path)
             if path.path.startswith("/api/device/ota/images/"):
-                return self.ota_image(path.path)
+                return self.ota_image(path.path, hub.ota, "/api/device/ota/images/")
+            if path.path.startswith("/api/device/ext-ota/images/"):
+                return self.ota_image(path.path, hub.ext_ota, "/api/device/ext-ota/images/")
             is_calendar = path.path == "/api/device/calendar"
             is_actions = path.path == "/api/device/actions"
             if not (is_calendar or is_actions) and self.path not in (
@@ -1443,12 +1446,14 @@ def make_handler(hub, device_token, agent_tokens):
                 return None
 
         def do_POST(self):
-            if self.path in ("/api/device/ota/check", "/api/device/ota/report"):
+            stores = {"/api/device/ota/": hub.ota, "/api/device/ext-ota/": hub.ext_ota}
+            store = next((v for k, v in stores.items() if self.path in (k + "check", k + "report")), None)
+            if store is not None:
                 if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
                     return self.send_json(401, {"error": "unauthorized"})
                 body = self.read_body()
                 try:
-                    method = hub.ota.check if self.path.endswith("/check") else hub.ota.report
+                    method = store.check if self.path.endswith("/check") else store.report
                     result = method(body)
                 except (ValueError, TypeError, KeyError):
                     return self.send_json(400, {"error": "invalid OTA request"})
@@ -1473,15 +1478,15 @@ def make_handler(hub, device_token, agent_tokens):
             hub.report(payload)
             self.send_json(200, {"ok": True})
 
-        def ota_image(self, path):
+        def ota_image(self, path, store, prefix):
             if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
                 return self.send_json(401, {"error": "unauthorized"})
-            name = path.removeprefix("/api/device/ota/images/")
+            name = path.removeprefix(prefix)
             digest = name[:-4] if name.endswith(".bin") else ""
             if not HEX64.fullmatch(digest):
                 return self.send_json(404, {"error": "release not found"})
             try:
-                manifest, image = hub.ota.release(digest)
+                manifest, image = store.release(digest)
                 f = image.open("rb")
             except (ValueError, OSError):
                 return self.send_json(404, {"error": "release not found"})

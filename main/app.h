@@ -8,6 +8,7 @@
 #include "dash_model.h"
 #include "dash_actions.h"
 #include "dash_sit.h"
+#include "dash_wifi.h"
 #include "esp_err.h"
 
 /* --- shared dashboard state (guarded by a mutex) --- */
@@ -111,6 +112,19 @@ void app_ota_ui_startup(const char *stage); /* pass a string literal */
 void app_ota_ui_tick(void);
 void app_ota_ui_presented(uint8_t number);
 void app_ota_print_status(const char *prefix);
+/* Shared by the main OTA and the relayed extension update. */
+#define APP_IMAGE_HEAD 288 /* image header + first segment header + app descriptor */
+void app_hex(const uint8_t *src, size_t n, char *dst); /* dst holds 2n + 1 */
+bool app_hex_string(const char *s, size_t n);          /* exactly n lowercase hex digits */
+struct cJSON;
+const char *app_json_str(const struct cJSON *obj, const char *key); /* "" if absent */
+bool app_image_head_ok(const uint8_t head[APP_IMAGE_HEAD], const char *project, const char *prefix,
+                       const char *elf_hex);
+/* Extension firmware: version checks and updates relayed over the hotspot (app_ext_ota.c). */
+void app_ext_ota_init(void);
+void app_ext_ota_poll(const char *token, char *scratch, int capacity); /* fetch task */
+void app_ext_ota_fill_status(dash_wifi_status_t *out);
+void app_ext_ota_print_status(const char *prefix);
 void muse_task(void *arg);
 void led_task(void *arg);
 void knob_task(void *arg);
@@ -131,6 +145,11 @@ void app_sit_print_status(const char *prefix);
 void app_sit_request_demo(void);
 bool app_sit_take_reminder(bool *demo);
 void app_ext_set_gateway(uint32_t address);
+void app_ext_init(void);
+bool app_ext_pause_upstream(void);
+bool app_wifi_switch_allowed(void);
+bool app_wifi_request(bool direct);
+void app_wifi_get_status(dash_wifi_status_t *out);
 void app_ext_task(void *arg);
 bool app_ext_command(const char *line);
 

@@ -48,20 +48,8 @@
 #define WIFI_ASSOCIATED BIT1
 #define WIFI_GOT_IP BIT2
 #define WIFI_DISCONNECTED BIT3
+#define WIFI_HOLD_PENDING BIT4
 #define LINK_EVENTS (WIFI_ASSOCIATED | WIFI_GOT_IP | WIFI_DISCONNECTED)
-
-typedef enum {
-    CHECK_IDLE,
-    CHECK_SCAN_ERROR,
-    CHECK_NO_AP,
-    CHECK_AP_SECURITY,
-    CHECK_NEEDS_SETUP,
-    CHECK_CLOCK,
-    CHECK_AUTH,
-    CHECK_DHCP,
-    CHECK_HTTPS,
-    CHECK_ONLINE,
-} check_stage_t;
 
 typedef struct {
     uint32_t id;
@@ -70,7 +58,7 @@ typedef struct {
 } profile_t;
 
 typedef struct {
-    check_stage_t stage;
+    campus_check_stage_t stage;
     esp_err_t error;
     esp_ip4_addr_t ip;
     int reason;
@@ -94,7 +82,7 @@ static nvs_handle_t profiles;
 static nvs_handle_t diagnostics;
 static bool storage_ready;
 static bool station_started;
-static bool have_profile;
+static atomic_bool have_profile;
 static bool retry_after_drop;
 static bool usb_seen;
 static int disconnect_reason;
@@ -105,16 +93,30 @@ static profile_t profile;
 static check_t current;
 static bool softap;
 static atomic_bool hotspot_selected;
+static atomic_bool hotspot_known;
+static atomic_bool direct_selected;
+static atomic_int route_request; /* 1 = direct, 2 = hotspot; held until the switch finishes */
+static atomic_int route_status;
 static uint32_t gateway;
 typedef struct {
     char ssid[33];
     char password[64];
 } hotspot_t;
 static hotspot_t hotspot;
+static portMUX_TYPE config_lock = portMUX_INITIALIZER_UNLOCKED;
+static campus_upstream_hold_t upstream_hold;
+static struct {
+    uint64_t owner;
+    bool pause;
+} hold_request;
 
 /* --- additions for the dashboard firmware --- */
 static campus_net_hooks_t hooks;
 static volatile bool connecting;
+/* What the Wi-Fi page explains while offline; written by the campus task only. */
+static portMUX_TYPE check_lock = portMUX_INITIALIZER_UNLOCKED;
+static campus_net_check_t last_check;
+static int64_t next_retry_us; /* 0 = no retry scheduled */
 static volatile bool sntp_started;
 static volatile bool sntp_synced;
 
@@ -124,7 +126,7 @@ static void notify_status(bool online, uint32_t ip, int rssi)
         return;
     }
     campus_net_status_t status = {
-        .have_profile = have_profile || campus_net_uses_hotspot(),
+        .have_profile = (have_profile && campus_net_is_direct()) || campus_net_uses_hotspot(),
         .connecting = connecting,
         .online = online,
         .ip = online ? ip : 0,
@@ -161,19 +163,47 @@ static void wipe(void *buffer, size_t length)
     }
 }
 
-static const char *stage_name(check_stage_t stage)
+static void set_hotspot(const hotspot_t *value)
+{
+    portENTER_CRITICAL(&config_lock);
+    hotspot = *value;
+    portEXIT_CRITICAL(&config_lock);
+}
+
+static void set_hold(uint64_t owner, bool stopped)
+{
+    portENTER_CRITICAL(&config_lock);
+    upstream_hold = (campus_upstream_hold_t){.owner = owner, .stopped = stopped};
+    portEXIT_CRITICAL(&config_lock);
+}
+
+static bool have_selected_route(void)
+{
+    return hooks.init_softap ? !campus_net_upstream_hold().owner :
+           campus_net_uses_hotspot() || campus_net_is_direct();
+}
+
+static bool hold_pause_pending(void)
+{
+    portENTER_CRITICAL(&config_lock);
+    bool pause = hold_request.owner && hold_request.pause;
+    portEXIT_CRITICAL(&config_lock);
+    return pause;
+}
+
+static const char *stage_name(campus_check_stage_t stage)
 {
     switch (stage) {
-    case CHECK_IDLE:        return "idle";
-    case CHECK_SCAN_ERROR:  return "scan_error";
-    case CHECK_NO_AP:       return "no_ap";
-    case CHECK_AP_SECURITY: return "ap_security";
-    case CHECK_NEEDS_SETUP: return "needs_setup";
-    case CHECK_CLOCK:       return "clock";
-    case CHECK_AUTH:        return "auth";
-    case CHECK_DHCP:        return "dhcp";
-    case CHECK_HTTPS:       return "https";
-    case CHECK_ONLINE:      return "online";
+    case CAMPUS_CHECK_IDLE:        return "idle";
+    case CAMPUS_CHECK_SCAN_ERROR:  return "scan_error";
+    case CAMPUS_CHECK_NO_AP:       return "no_ap";
+    case CAMPUS_CHECK_AP_SECURITY: return "ap_security";
+    case CAMPUS_CHECK_NEEDS_SETUP: return "needs_setup";
+    case CAMPUS_CHECK_CLOCK:       return "clock";
+    case CAMPUS_CHECK_AUTH:        return "auth";
+    case CAMPUS_CHECK_DHCP:        return "dhcp";
+    case CAMPUS_CHECK_HTTPS:       return "https";
+    case CAMPUS_CHECK_ONLINE:      return "online";
     }
     return "unknown";
 }
@@ -210,7 +240,9 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == WIFI_EVENT) {
         switch (id) {
         case WIFI_EVENT_STA_STOP:
+            xEventGroupClearBits(wifi_events, LINK_EVENTS);
             xEventGroupSetBits(wifi_events, WIFI_STOPPED);
+            notify_status(false, 0, 0);
             break;
         case WIFI_EVENT_STA_CONNECTED:
             xEventGroupSetBits(wifi_events, WIFI_ASSOCIATED);
@@ -224,7 +256,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         default:
             break;
         }
-    } else if (id == IP_EVENT_STA_GOT_IP) {
+    } else if (id == IP_EVENT_STA_GOT_IP && (xEventGroupGetBits(wifi_events) & WIFI_ASSOCIATED)) {
         const ip_event_got_ip_t *got = data;
         gateway = got->ip_info.gw.addr;
         xEventGroupSetBits(wifi_events, WIFI_GOT_IP);
@@ -242,6 +274,7 @@ static EventBits_t wait_for_wifi(EventBits_t bits, int timeout_ms)
     do {
         usb_seen |= usb_serial_jtag_is_connected();
         events = xEventGroupWaitBits(wifi_events, bits, pdFALSE, pdFALSE, pdMS_TO_TICKS(250));
+        if ((bits & WIFI_HOLD_PENDING) && hold_pause_pending()) return events | WIFI_HOLD_PENDING;
     } while (!(events & bits) && esp_timer_get_time() < deadline);
     return events;
 }
@@ -282,9 +315,91 @@ static esp_err_t start_station(void)
     return error;
 }
 
+static esp_err_t save_hold(uint64_t owner)
+{
+    nvs_handle_t settings;
+    esp_err_t err = nvs_open_from_partition(NVS_PARTITION, "dash", NVS_READWRITE, &settings);
+    if (err != ESP_OK) return err;
+    if (owner) {
+        err = nvs_set_u64(settings, "ext_hold", owner);
+    } else {
+        err = nvs_erase_key(settings, "ext_hold");
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    }
+    if (err == ESP_OK) err = nvs_commit(settings);
+    nvs_close(settings);
+    return err;
+}
+
+static esp_err_t stop_upstream(void)
+{
+    wifi_mode_t mode;
+    esp_err_t err = esp_wifi_get_mode(&mode);
+    if (err != ESP_OK) return err;
+    if (mode != WIFI_MODE_AP) {
+        wifi_ap_record_t connected;
+        if (station_started && esp_wifi_sta_get_ap_info(&connected) == ESP_OK) {
+            /* Let the campus AP see the disassociation before removing the STA. */
+            xEventGroupClearBits(wifi_events, WIFI_DISCONNECTED);
+            err = esp_wifi_disconnect();
+            if (err != ESP_OK) return err;
+            if (!(wait_for_wifi(WIFI_DISCONNECTED, 2000) & WIFI_DISCONNECTED)) return ESP_ERR_TIMEOUT;
+        }
+        xEventGroupClearBits(wifi_events, WIFI_STOPPED);
+        err = esp_wifi_set_mode(WIFI_MODE_AP);
+        if (err != ESP_OK) return err;
+    }
+    if (station_started && !(wait_for_wifi(WIFI_STOPPED, 2000) & WIFI_STOPPED)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    xEventGroupClearBits(wifi_events, LINK_EVENTS);
+    return ESP_OK;
+}
+
+static bool apply_hold_request(void)
+{
+    portENTER_CRITICAL(&config_lock);
+    uint64_t owner = hold_request.owner;
+    bool pause = hold_request.pause;
+    campus_upstream_hold_t previous = upstream_hold;
+    portEXIT_CRITICAL(&config_lock);
+    if (!owner) return false;
+
+    esp_err_t err = ESP_OK;
+    if (pause) {
+        if (!previous.owner) {
+            err = save_hold(owner);
+            if (err == ESP_OK) set_hold(owner, false);
+        }
+        if (err == ESP_OK && !previous.stopped) {
+            err = stop_upstream();
+            if (err == ESP_OK) set_hold(owner, true);
+        }
+    } else if (previous.owner) {
+        err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+        if (err == ESP_OK) {
+            err = save_hold(0);
+            if (err == ESP_OK) {
+                set_hold(0, false);
+            } else {
+                set_hold(previous.owner, stop_upstream() == ESP_OK);
+            }
+        }
+    }
+    if (err != ESP_OK) printf(USB_PREFIX "ext_upstream error=%s\n", esp_err_to_name(err));
+    if (pause && campus_net_upstream_hold().owner) {
+        retry_after_drop = false;
+        current = (check_t){.stage = CAMPUS_CHECK_IDLE, .error = err};
+    }
+    portENTER_CRITICAL(&config_lock);
+    hold_request.owner = 0;
+    portEXIT_CRITICAL(&config_lock);
+    return !pause && err == ESP_OK;
+}
+
 static check_t scan_campus(void)
 {
-    check_t result = {.stage = CHECK_SCAN_ERROR};
+    check_t result = {.stage = CAMPUS_CHECK_SCAN_ERROR};
     wifi_scan_config_t scan = {.ssid = (uint8_t *)SSID};
     result.error = esp_wifi_scan_start(&scan, true);
     if (result.error != ESP_OK) {
@@ -294,19 +409,19 @@ static check_t scan_campus(void)
     uint16_t count = 0;
     result.error = esp_wifi_scan_get_ap_num(&count);
     if (result.error == ESP_OK) {
-        result.stage = count ? CHECK_AP_SECURITY : CHECK_NO_AP;
+        result.stage = count ? CAMPUS_CHECK_AP_SECURITY : CAMPUS_CHECK_NO_AP;
         for (uint16_t index = 0; index < count; ++index) {
             wifi_ap_record_t ap;
             result.error = esp_wifi_scan_get_ap_record(&ap);
             if (result.error != ESP_OK) {
-                result.stage = CHECK_SCAN_ERROR;
+                result.stage = CAMPUS_CHECK_SCAN_ERROR;
                 break;
             }
             result.channel = ap.primary;
             result.rssi = ap.rssi;
             if (ap.authmode == WIFI_AUTH_WPA2_ENTERPRISE ||
                 ap.authmode == WIFI_AUTH_WPA2_WPA3_ENTERPRISE) {
-                result.stage = CHECK_NEEDS_SETUP;
+                result.stage = CAMPUS_CHECK_NEEDS_SETUP;
                 break;
             }
         }
@@ -450,7 +565,7 @@ static void check_https(check_t *result)
         .event_handler = https_header,
         .user_data = &date,
     };
-    result->stage = CHECK_HTTPS;
+    result->stage = CAMPUS_CHECK_HTTPS;
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) {
         result->error = ESP_ERR_NO_MEM;
@@ -459,7 +574,7 @@ static void check_https(check_t *result)
     result->error = esp_http_client_perform(client);
     result->http_code = esp_http_client_get_status_code(client);
     if (result->error == ESP_OK && result->http_code >= 200 && result->http_code < 300) {
-        result->stage = CHECK_ONLINE;
+        result->stage = CAMPUS_CHECK_ONLINE;
         if (date > time(NULL)) {
             set_clock(date);
         }
@@ -486,6 +601,12 @@ static check_t run_check(const profile_t *credentials)
     connecting = true;
     notify_status(false, 0, 0);
     check_t result = run_check_inner(credentials);
+    portENTER_CRITICAL(&check_lock);
+    last_check = (campus_net_check_t){
+        .valid = true, .stage = result.stage, .reason = result.reason,
+        .error = result.error, .got_ip = result.ip.addr != 0,
+    };
+    portEXIT_CRITICAL(&check_lock);
     connecting = false;
     bool online = result.ip.addr != 0 && (xEventGroupGetBits(wifi_events) & WIFI_GOT_IP);
     if (online) {
@@ -500,20 +621,21 @@ static check_t run_check_inner(const profile_t *credentials)
     print_progress("scan");
     esp_err_t error = start_station();
     if (error != ESP_OK) {
-        return (check_t){.stage = CHECK_SCAN_ERROR, .error = error};
+        return (check_t){.stage = CAMPUS_CHECK_SCAN_ERROR, .error = error};
     }
     bool use_hotspot = campus_net_uses_hotspot();
     check_t result = {0};
     if (!use_hotspot) {
         result = scan_campus();
-        if (result.stage != CHECK_NEEDS_SETUP || !credentials) return result;
+        if (result.stage != CAMPUS_CHECK_NEEDS_SETUP || !credentials) return result;
         if (!valid_epoch(time(NULL))) {
-            result.stage = CHECK_CLOCK;
+            result.stage = CAMPUS_CHECK_CLOCK;
             return result;
         }
     }
 
-    result.stage = CHECK_AUTH;
+    if (hold_pause_pending()) return result;
+    result.stage = CAMPUS_CHECK_AUTH;
     print_progress("auth");
     result.error = use_hotspot ? configure_hotspot() : configure_peap(credentials);
     if (result.error == ESP_OK) {
@@ -524,13 +646,13 @@ static check_t run_check_inner(const profile_t *credentials)
         return result;
     }
 
-    EventBits_t events = wait_for_wifi(WIFI_ASSOCIATED | WIFI_DISCONNECTED, 20000);
-    if ((events & WIFI_ASSOCIATED) && !(events & WIFI_DISCONNECTED)) {
-        result.stage = CHECK_DHCP;
+    EventBits_t events = wait_for_wifi(WIFI_ASSOCIATED | WIFI_DISCONNECTED | WIFI_HOLD_PENDING, 20000);
+    if ((events & WIFI_ASSOCIATED) && !(events & (WIFI_DISCONNECTED | WIFI_HOLD_PENDING))) {
+        result.stage = CAMPUS_CHECK_DHCP;
         print_progress("dhcp");
-        events = wait_for_wifi(WIFI_GOT_IP | WIFI_DISCONNECTED, 15000);
+        events = wait_for_wifi(WIFI_GOT_IP | WIFI_DISCONNECTED | WIFI_HOLD_PENDING, 15000);
     }
-    if ((events & WIFI_GOT_IP) && !(events & WIFI_DISCONNECTED)) {
+    if ((events & WIFI_GOT_IP) && !(events & (WIFI_DISCONNECTED | WIFI_HOLD_PENDING))) {
         esp_netif_ip_info_t ip_info;
         result.error = esp_netif_get_ip_info(station, &ip_info);
         if (result.error == ESP_OK && ip_info.ip.addr != 0) {
@@ -540,7 +662,7 @@ static check_t run_check_inner(const profile_t *credentials)
                 result.channel = ap.primary;
                 result.rssi = ap.rssi;
             }
-            check_https(&result);
+            if (!campus_net_route_pending()) check_https(&result);
             return result;
         }
     }
@@ -588,14 +710,26 @@ static void load_storage(void)
                      length == sizeof(hotspot) && hotspot.ssid[32] == 0 && hotspot.password[63] == 0 &&
                      !strncmp(hotspot.ssid, "Kiki-Ext-", 9) && strlen(hotspot.password) >= 8;
         nvs_close(settings);
+        atomic_store(&hotspot_known, valid);
         atomic_store(&hotspot_selected, valid);
         if (!valid) wipe(&hotspot, sizeof(hotspot));
+    } else {
+        nvs_handle_t settings;
+        uint64_t owner = 0;
+        error = nvs_open_from_partition(NVS_PARTITION, "dash", NVS_READONLY, &settings);
+        if (error == ESP_OK) {
+            error = nvs_get_u64(settings, "ext_hold", &owner);
+            nvs_close(settings);
+        }
+        if (error != ESP_OK && error != ESP_ERR_NVS_NOT_FOUND) owner = UINT64_MAX;
+        set_hold(owner, false);
     }
 }
 
 static void save_cold_boot(void)
 {
-    if (!storage_ready || !have_profile || campus_net_uses_hotspot() || !power_on_reason(reset_reason) ||
+    if (!storage_ready || !have_profile || !have_selected_route() || campus_net_uses_hotspot() ||
+        !power_on_reason(reset_reason) ||
         usb_seen || usb_serial_jtag_is_connected()) {
         return;
     }
@@ -709,6 +843,7 @@ static void run_setup(char *arguments)
                 wipe(&profile, sizeof(profile));
                 profile = candidate;
                 have_profile = true;
+                if (!hooks.init_softap) atomic_store(&direct_selected, true);
                 retry_after_drop = true;
                 printf(USB_PREFIX "setup saved=1\n");
             } else {
@@ -717,6 +852,7 @@ static void run_setup(char *arguments)
         } else {
             printf(USB_PREFIX "setup saved=0\n");
         }
+        if (!hooks.init_softap && !campus_net_is_direct()) start_station();
     }
     wipe(&candidate, sizeof(candidate));
 }
@@ -733,39 +869,90 @@ static void clear_profile(void)
         have_profile = false;
         retry_after_drop = false;
         if (!campus_net_uses_hotspot()) {
-            current = (check_t){.stage = CHECK_IDLE, .error = start_station()};
+            current = (check_t){.stage = CAMPUS_CHECK_IDLE, .error = start_station()};
         }
     }
     printf(USB_PREFIX "clear err=%s\n", esp_err_to_name(error));
 }
 
+static bool switch_dashboard_route(bool direct)
+{
+    if (hooks.route_switch_allowed && !hooks.route_switch_allowed()) return false;
+    if (direct) {
+        if (campus_net_is_direct()) return campus_net_online();
+        if (!have_profile || !valid_epoch(time(NULL))) {
+            atomic_store(&route_status, CAMPUS_ROUTE_DIRECT_FAILED);
+            return false;
+        }
+        atomic_store(&route_status, CAMPUS_ROUTE_PAUSING);
+        if (!campus_net_uses_hotspot() || !hooks.pause_hotspot_upstream ||
+            !hooks.pause_hotspot_upstream()) {
+            atomic_store(&route_status, CAMPUS_ROUTE_EXTENSION_UNAVAILABLE);
+            return false;
+        }
+        printf(USB_PREFIX "ext_wifi upstream_stopped=1\n");
+        atomic_store(&route_status, CAMPUS_ROUTE_DIRECT);
+        atomic_store(&hotspot_selected, false);
+        atomic_store(&direct_selected, true);
+        current = run_check(&profile);
+        print_result("current", boot_id, &current);
+        if (current.ip.addr && campus_net_online()) {
+            atomic_store(&route_status, CAMPUS_ROUTE_IDLE);
+            return true;
+        }
+    } else {
+        if (!campus_net_has_hotspot()) return false;
+        if (campus_net_uses_hotspot() && campus_net_online()) return true;
+        atomic_store(&route_status, CAMPUS_ROUTE_HOTSPOT);
+    }
+
+    atomic_store(&direct_selected, false);
+    atomic_store(&hotspot_selected, true);
+    current = run_check(NULL);
+    print_result("current", boot_id, &current);
+    atomic_store(&route_status, direct ? CAMPUS_ROUTE_DIRECT_FAILED : CAMPUS_ROUTE_IDLE);
+    return !direct && current.ip.addr && campus_net_online();
+}
+
 static void select_hotspot(char *args)
 {
+    bool direct = !strcmp(args, "campus");
+    if (direct || !strcmp(args, "hotspot")) {
+        bool ok = campus_net_request_route(direct);
+        if (ok) {
+            ok = switch_dashboard_route(direct);
+            atomic_store(&route_request, 0);
+        }
+        printf(USB_PREFIX "ext_wifi saved=%d err=%s\n", ok, ok ? "ESP_OK" : "ESP_ERR_INVALID_STATE");
+        return;
+    }
     hotspot_t previous = hotspot;
     bool was_hotspot = campus_net_uses_hotspot();
-    bool direct = strcmp(args, "campus") == 0;
+    bool was_direct = campus_net_is_direct();
     esp_err_t err = ESP_ERR_INVALID_ARG;
-    if (!hooks.init_softap && storage_ready) {
-        if (direct) {
+    bool attempted = false;
+    if (!hooks.init_softap && storage_ready && !campus_net_route_pending() &&
+        !(was_direct && campus_net_has_hotspot())) {
+        char *next = NULL;
+        char *ssid = strtok_r(args, " ", &next);
+        char *encoded = strtok_r(NULL, " ", &next);
+        char password[MAX_CREDENTIAL + 1] = {0};
+        if (ssid && !strncmp(ssid, "Kiki-Ext-", 9) && strlen(ssid) == 13 &&
+            strspn(ssid + 9, "0123456789abcdef") == 4 &&
+            decode_credential(encoded, password) && strlen(password) >= 8 &&
+            strlen(password) <= 63 && strtok_r(NULL, " ", &next) == NULL) {
+            hotspot_t candidate = {0};
+            strcpy(candidate.ssid, ssid);
+            strcpy(candidate.password, password);
+            set_hotspot(&candidate);
+            wipe(&candidate, sizeof(candidate));
             err = ESP_OK;
-        } else {
-            char *next = NULL;
-            char *ssid = strtok_r(args, " ", &next);
-            char *encoded = strtok_r(NULL, " ", &next);
-            char password[MAX_CREDENTIAL + 1] = {0};
-            if (ssid && !strncmp(ssid, "Kiki-Ext-", 9) && strlen(ssid) == 13 &&
-                strspn(ssid + 9, "0123456789abcdef") == 4 &&
-                decode_credential(encoded, password) && strlen(password) >= 8 &&
-                strlen(password) <= 63 && strtok_r(NULL, " ", &next) == NULL) {
-                wipe(&hotspot, sizeof(hotspot));
-                strcpy(hotspot.ssid, ssid);
-                strcpy(hotspot.password, password);
-                err = ESP_OK;
-            }
-            wipe(password, sizeof(password));
         }
+        wipe(password, sizeof(password));
     }
-    if (err == ESP_OK && !direct) {
+    if (err == ESP_OK) {
+        attempted = true;
+        atomic_store(&direct_selected, false);
         atomic_store(&hotspot_selected, true);
         current = run_check(NULL);
         print_result("current", boot_id, &current);
@@ -775,22 +962,20 @@ static void select_hotspot(char *args)
         nvs_handle_t settings;
         err = nvs_open_from_partition(NVS_PARTITION, "dash", NVS_READWRITE, &settings);
         if (err == ESP_OK) {
-            err = direct ? nvs_erase_key(settings, "ext_wifi") :
-                           nvs_set_blob(settings, "ext_wifi", &hotspot, sizeof(hotspot));
-            if (direct && err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+            err = nvs_set_blob(settings, "ext_wifi", &hotspot, sizeof(hotspot));
             if (err == ESP_OK) err = nvs_commit(settings);
             nvs_close(settings);
         }
     }
-    if (err == ESP_OK && direct) {
-        atomic_store(&hotspot_selected, false);
-        wipe(&hotspot, sizeof(hotspot));
-        current = run_check(have_profile ? &profile : NULL);
-        print_result("current", boot_id, &current);
-    } else if (err != ESP_OK && !direct && campus_net_uses_hotspot()) {
-        hotspot = previous;
+    if (err == ESP_OK) {
+        atomic_store(&hotspot_known, true);
+        atomic_store(&route_status, CAMPUS_ROUTE_IDLE);
+    } else if (attempted) {
+        set_hotspot(&previous);
         atomic_store(&hotspot_selected, was_hotspot);
-        current = run_check(have_profile ? &profile : NULL);
+        atomic_store(&direct_selected, was_direct);
+        current = have_selected_route() ? run_check(have_profile ? &profile : NULL) :
+                  (check_t){.stage = CAMPUS_CHECK_IDLE, .error = start_station()};
     }
     wipe(&previous, sizeof(previous));
     printf(USB_PREFIX "ext_wifi saved=%d err=%s\n", err == ESP_OK, esp_err_to_name(err));
@@ -812,7 +997,7 @@ static void handle_command(char *line)
         check_t scan = scan_campus();
         print_result("scan", boot_id, &scan);
     } else if (strncmp(line, "SETUP ", 6) == 0) {
-        if (campus_net_uses_hotspot()) {
+        if (campus_net_uses_hotspot() || (hooks.init_softap && campus_net_upstream_hold().owner)) {
             printf(USB_PREFIX "setup error=select_campus_first\n");
         } else {
             retry_after_drop = false;
@@ -821,7 +1006,7 @@ static void handle_command(char *line)
     } else if (strncmp(line, "CLOCK ", 6) == 0) {
         if (read_clock(line + 6)) {
             printf(USB_PREFIX "clock ok=1\n");
-            if (have_profile || campus_net_uses_hotspot()) {
+            if (have_selected_route() && (have_profile || campus_net_uses_hotspot())) {
                 current = run_check(have_profile ? &profile : NULL);
                 retry_after_drop = current.ip.addr != 0;
                 print_result("current", boot_id, &current);
@@ -876,8 +1061,22 @@ static void campus_task(void *arg)
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL));
 
     boot_id = esp_random();
-    current = run_check(have_profile ? &profile : NULL);
-    if (!have_profile && !campus_net_uses_hotspot()) {
+    uint64_t held = campus_net_upstream_hold().owner;
+    if (softap && held) {
+        current.error = stop_upstream();
+        if (current.error == ESP_OK) {
+            current.error = start_station();
+            if (current.error == ESP_OK) {
+                xEventGroupSetBits(wifi_events, WIFI_STOPPED);
+                set_hold(held, true);
+            }
+        }
+    } else if (have_selected_route()) {
+        current = run_check(have_profile ? &profile : NULL);
+    } else {
+        current.error = start_station();
+    }
+    if (!campus_net_online()) {
         notify_status(false, 0, 0);
     }
     print_result("current", boot_id, &current);
@@ -926,12 +1125,27 @@ static void campus_task(void *arg)
             notify_status(campus_net_online(), current.ip.addr, current.rssi);
         }
 
+        if (softap && apply_hold_request()) {
+            current = run_check(have_profile ? &profile : NULL);
+            print_result("current", boot_id, &current);
+            retry_at = 0;
+            backoff_s = 15;
+        }
+        int route = atomic_load(&route_request);
+        if (route) {
+            switch_dashboard_route(route == 1);
+            atomic_store(&route_request, 0);
+            retry_at = 0;
+            backoff_s = 15;
+        }
+
         // Dashboard change: keep retrying whenever a profile exists and the link is down.
         // Backoff 15 s -> 10 min; auth rejections (wrong password / device limit) wait 30 min
-        // so a bad password never hammers the RADIUS server.
+        // so a bad password never hammers the RADIUS server. The extension's hotspot has no
+        // RADIUS behind it, so it is retried at least once a minute (e.g. after it was full).
         bool offline = !(xEventGroupGetBits(wifi_events) & WIFI_GOT_IP);
-        if ((have_profile || campus_net_uses_hotspot()) && offline &&
-            (retry_after_drop || current.stage != CHECK_IDLE)) {
+        if (have_selected_route() && (have_profile || campus_net_uses_hotspot()) && offline &&
+            (retry_after_drop || current.stage != CAMPUS_CHECK_IDLE)) {
             int64_t now = esp_timer_get_time();
             if (!retry_at) {
                 retry_at = now + (int64_t)backoff_s * 1000000;
@@ -943,10 +1157,11 @@ static void campus_task(void *arg)
                 retry_after_drop = retry_after_drop || ok;
                 if (ok) {
                     backoff_s = 15;
-                } else if (!campus_net_uses_hotspot() && current.stage == CHECK_AUTH && current.reason == 23) {
+                } else if (!campus_net_uses_hotspot() && current.stage == CAMPUS_CHECK_AUTH && current.reason == 23) {
                     backoff_s = 1800;
                 } else {
-                    backoff_s = backoff_s * 2 > 600 ? 600 : backoff_s * 2;
+                    const int limit = campus_net_uses_hotspot() ? 60 : 600;
+                    backoff_s = backoff_s * 2 > limit ? limit : backoff_s * 2;
                 }
                 retry_at = 0;
             }
@@ -954,10 +1169,33 @@ static void campus_task(void *arg)
             retry_at = 0;
             backoff_s = 15;
         }
+        portENTER_CRITICAL(&check_lock);
+        next_retry_us = retry_at;
+        portEXIT_CRITICAL(&check_lock);
     }
 }
 
 /* ------------------------------------------------------------------ public API */
+
+bool campus_net_drop_hotspot_link(void)
+{
+    if (hooks.init_softap || !campus_net_uses_hotspot() || !campus_net_online() || connecting ||
+        campus_net_route_pending()) {
+        return false;
+    }
+    return esp_wifi_disconnect() == ESP_OK; /* the campus task retries after the drop */
+}
+
+void campus_net_last_check(campus_net_check_t *out)
+{
+    portENTER_CRITICAL(&check_lock);
+    *out = last_check;
+    const int64_t at = next_retry_us;
+    portEXIT_CRITICAL(&check_lock);
+    out->connecting = connecting;
+    const int64_t now = esp_timer_get_time();
+    out->retry_in_s = !at ? -1 : at > now ? (int)((at - now + 999999) / 1000000) : 0;
+}
 
 void campus_net_start(const campus_net_hooks_t *h)
 {
@@ -982,6 +1220,76 @@ bool campus_net_online(void)
 bool campus_net_uses_hotspot(void)
 {
     return atomic_load(&hotspot_selected);
+}
+
+bool campus_net_is_direct(void)
+{
+    return atomic_load(&direct_selected);
+}
+
+bool campus_net_has_hotspot(void)
+{
+    return atomic_load(&hotspot_known);
+}
+
+bool campus_net_has_profile(void)
+{
+    return atomic_load(&have_profile);
+}
+
+bool campus_net_copy_hotspot_password(char out[64])
+{
+    portENTER_CRITICAL(&config_lock);
+    memcpy(out, hotspot.password, sizeof(hotspot.password));
+    portEXIT_CRITICAL(&config_lock);
+    return out[0] != 0;
+}
+
+bool campus_net_request_route(bool direct)
+{
+    int idle = 0;
+    return !hooks.init_softap && campus_net_has_hotspot() &&
+           atomic_compare_exchange_strong(&route_request, &idle, direct ? 1 : 2);
+}
+
+bool campus_net_route_pending(void)
+{
+    return atomic_load(&route_request) != 0;
+}
+
+campus_route_status_t campus_net_route_status(void)
+{
+    return atomic_load(&route_status);
+}
+
+bool campus_net_rejoin_hotspot(void)
+{
+    if (campus_net_route_status() != CAMPUS_ROUTE_PAUSING || !campus_net_uses_hotspot()) return false;
+    current = run_check(NULL);
+    return current.ip.addr && campus_net_online();
+}
+
+campus_upstream_hold_t campus_net_upstream_hold(void)
+{
+    portENTER_CRITICAL(&config_lock);
+    campus_upstream_hold_t result = upstream_hold;
+    result.pending = hold_request.owner != 0;
+    portEXIT_CRITICAL(&config_lock);
+    return result;
+}
+
+bool campus_net_request_hold(uint64_t owner, bool pause)
+{
+    if (!hooks.init_softap || !owner || (owner == UINT64_MAX && pause)) return false;
+    portENTER_CRITICAL(&config_lock);
+    bool allowed = !hold_request.owner &&
+                   (upstream_hold.owner == owner || (!upstream_hold.owner && pause) || owner == UINT64_MAX);
+    if (allowed) {
+        hold_request.owner = owner;
+        hold_request.pause = pause;
+    }
+    portEXIT_CRITICAL(&config_lock);
+    return allowed;
 }
 
 bool campus_net_wait_online(uint32_t timeout_ms)

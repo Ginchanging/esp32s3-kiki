@@ -11,6 +11,7 @@
 #include "dash_model.h"
 #include "dash_actions.h"
 #include "dash_sit.h"
+#include "dash_wifi.h"
 #include "lvgl.h"
 
 #ifdef __cplusplus
@@ -25,7 +26,8 @@ typedef enum {
 } dash_page_t;
 
 typedef enum {
-    DASH_TOOL_NONE, DASH_TOOL_POMODORO, DASH_TOOL_CALENDAR, DASH_TOOL_SIT, DASH_TOOL_HEALTH, DASH_TOOL_COUNT,
+    DASH_TOOL_NONE, DASH_TOOL_POMODORO, DASH_TOOL_CALENDAR, DASH_TOOL_SIT, DASH_TOOL_HEALTH,
+    DASH_TOOL_WIFI, DASH_TOOL_COUNT,
 } dash_tool_t;
 
 typedef void (*dash_ui_lang_cb_t)(dash_lang_t lang);
@@ -36,7 +38,11 @@ typedef void (*dash_ui_pomo_duration_cb_t)(int minutes);
 typedef void (*dash_ui_mi_cb_t)(const char *dev, int on, int bri);
 typedef void (*dash_ui_calendar_cb_t)(int32_t day, uint16_t offset);
 typedef uint32_t (*dash_ui_action_cb_t)(const dash_action_query_t *query); /* NULL cancels */
+typedef bool (*dash_ui_wifi_cb_t)(bool direct);
 
+/* Allocator for pixel-art image buffers; call before dash_ui_create(). The CPU only reads
+ * them while blending, so the board keeps even small ones out of internal RAM. */
+void dash_ui_set_pixel_alloc(void *(*alloc)(size_t bytes), void (*release)(void *ptr));
 void dash_ui_create(lv_display_t *disp, dash_lang_t lang);
 /* Double-tap on any page (not on a button) -> Kiki's room. dash_ui_create() attaches every
  * pointer device that already exists; call this for one created afterwards. */
@@ -79,6 +85,8 @@ void dash_ui_set_mi_cb(dash_ui_mi_cb_t cb);
 /* Read-only calendar requests; the callback queues work outside the LVGL task. */
 void dash_ui_set_calendar_cb(dash_ui_calendar_cb_t cb);
 void dash_ui_set_action_cb(dash_ui_action_cb_t cb);
+void dash_ui_set_wifi_cb(dash_ui_wifi_cb_t cb);
+void dash_ui_set_wifi_status(const dash_wifi_status_t *status);
 /* Invoke on the UI task; NULL means the requested detail is unavailable. */
 void dash_ui_action_reply(uint32_t seq, const dash_action_page_t *page);
 /* A DASH_EVK_MI_DONE event -> a mailbox message in the current language (false for other events). */
@@ -92,6 +100,11 @@ void dash_ui_pomo_week_restore(const dash_pomo_day_t in[DASH_DAYS]);
  * The app decides when (dash_diary_due), pushes it into the mailbox and shows it with
  * dash_ui_show_agent(). Counts come from st->days, pomodoros from the week above. */
 void dash_ui_diary_msg(const dash_state_t *st, int64_t now, bool weekly, dash_muse_msg_t *out);
+
+/* Extension hotspot alert in the current language. away = a device was turned away to keep
+ * the main board's place; otherwise a device joined for the first time. who = name or MAC,
+ * count = devices on the hotspot now. Shown like an agent push (dash_ui_show_agent). */
+void dash_ui_hotspot_msg(bool away, const char *who, unsigned count, int64_t now, dash_muse_msg_t *out);
 
 /* Rotary knob (EC11). TURN and single CLICK follow the page; three quick CLICKs go home.
  * HOLD_TURN always pages. LONG toggles pomodoro on release if there was no rotation. */

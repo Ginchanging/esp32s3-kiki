@@ -14,7 +14,8 @@ typedef struct {
     int w, h;
 } dash_pix_t;
 
-/* Creates an image object of w x h pixels (buffer from lv_malloc; PSRAM on the board). */
+/* Creates an image object of w x h pixels. The buffer comes from dash_ui_set_pixel_alloc()
+ * (PSRAM on the board, whatever its size) or lv_malloc. */
 bool dash_pix_create(dash_pix_t *p, lv_obj_t *parent, int w, int h);
 void dash_pix_destroy(dash_pix_t *p);
 void dash_pix_clear(dash_pix_t *p, uint32_t argb);

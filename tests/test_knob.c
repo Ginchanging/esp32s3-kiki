@@ -14,6 +14,8 @@ static dash_state_t state;
 static const int64_t utc = 1794844800;
 static int duration_saves, saved_duration, saved_count, saved_minutes;
 static int mi_requests, mi_on, mi_bri;
+static int wifi_requests;
+static bool wifi_direct;
 static lv_point_t touch_point;
 static bool touch_down;
 static dash_action_query_t action_query;
@@ -67,6 +69,15 @@ static lv_obj_t *find_label(lv_obj_t *o, const char *text)
     return NULL;
 }
 static bool text(const char *s) { return find_label(lv_screen_active(), s) != NULL; }
+/* Like text(), but the label and all its parents must be unhidden. */
+static bool shown(const char *s)
+{
+    lv_obj_t *o = find_label(lv_screen_active(), s);
+    for (lv_obj_t *p = o; p; p = lv_obj_get_parent(p)) {
+        if (lv_obj_is_hidden(p)) return false;
+    }
+    return o != NULL;
+}
 
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
@@ -82,6 +93,103 @@ static void tap(int x, int y)
     run(60);
     touch_down = false;
     run(60);
+}
+
+static bool wifi_request(bool direct)
+{
+    ++wifi_requests;
+    wifi_direct = direct;
+    return true;
+}
+
+static void test_wifi_tool(lv_display_t *display)
+{
+    lv_indev_t *finger = lv_indev_create();
+    lv_indev_set_type(finger, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_display(finger, display);
+    lv_indev_set_read_cb(finger, touch_read);
+    dash_ui_attach_indev(finger);
+    dash_ui_set_wifi_cb(wifi_request);
+    dash_wifi_status_t status = {.paired = true, .online = true, .have_profile = true};
+    dash_ui_set_wifi_status(&status);
+    tap(120, 266);
+    assert(dash_ui_get_tool() == DASH_TOOL_WIFI);
+    assert(text("Hotspot list unavailable"));
+    tap(120, 271);
+    assert(wifi_requests == 0);
+
+    status.extension_known = status.list_valid = status.upstream = true;
+    status.count = 2;
+    status.clients[0].is_main = true;
+    status.clients[1] = (dash_wifi_client_t){.name = "iPhone", .mac = {2, 0, 0, 0, 0, 1}};
+    dash_ui_set_wifi_status(&status);
+    assert(text("Hotspot devices: 2/5") && text("Kiki main board") && text("iPhone"));
+    status.count = 5;
+    status.clients[2] = (dash_wifi_client_t){.name = "MacBook"};
+    status.clients[3] = (dash_wifi_client_t){.name = "iPad"};
+    status.clients[4] = (dash_wifi_client_t){.name = "Watch"};
+    dash_ui_set_wifi_status(&status);
+    assert(text("Hotspot devices: 5/5") && text("MacBook") && text("iPad") && text("Watch"));
+    status.count = 2;
+    status.clients[1].name[0] = '\0';
+    dash_ui_set_wifi_status(&status);
+    assert(text("02:00:00:00:00:01") && !text("Watch"));
+    status.count = 1;
+    dash_ui_set_wifi_status(&status);
+    assert(text("Hotspot devices: 1/5") && !text("02:00:00:00:00:01"));
+
+    /* Offline, the device card explains why instead of listing devices. */
+    dash_wifi_status_t offline = status;
+    offline.online = offline.list_valid = offline.extension_known = false;
+    offline.check_valid = true;
+    offline.stage = DASH_WIFI_STAGE_AUTH;
+    offline.reason = 5;
+    offline.retry_s = 38;
+    dash_ui_set_wifi_status(&offline);
+    assert(shown("Why it is offline") && shown("Extension hotspot full") && shown("Code 5 | retry in 38 s"));
+    assert(!shown("Kiki main board"));
+    offline.connecting = true;
+    dash_ui_set_wifi_status(&offline);
+    assert(shown("Code 5 | retrying..."));
+
+    /* The route card's second line reports the extension firmware. */
+    status.ext_fw = DASH_EXT_FW_MISMATCH;
+    dash_ui_set_wifi_status(&status);
+    assert(shown("Extension firmware differs") && shown("Kiki main board") && !shown("Why it is offline"));
+    status.ext_ota = DASH_EXT_OTA_SENDING;
+    status.ext_ota_pct = 42;
+    dash_ui_set_wifi_status(&status);
+    assert(shown("Updating extension 42%"));
+    status.ext_fw = DASH_EXT_FW_MATCH;
+    status.ext_ota = DASH_EXT_OTA_IDLE;
+    status.ext_ota_pct = 0;
+    dash_ui_set_wifi_status(&status);
+    assert(shown("Extension upstream online"));
+
+    dash_muse_msg_t alert;
+    dash_ui_hotspot_msg(false, "iPad", 3, 0, &alert);
+    assert(alert.src == DASH_SRC_EXT && alert.kind == DASH_MSG_ATTENTION &&
+           !strcmp(alert.text, "New device on the hotspot: iPad (3/5)"));
+    dash_ui_hotspot_msg(true, "02:1A:7C:00:3E:91", 5, 0, &alert);
+    assert(alert.kind == DASH_MSG_INFO && strstr(alert.text, "02:1A:7C:00:3E:91"));
+
+    tap(120, 271);
+    assert(wifi_requests == 0);
+    tap(62, 234);
+    assert(wifi_requests == 0);
+    tap(120, 271);
+    tap(170, 234);
+    assert(wifi_requests == 1 && wifi_direct && text("Switching..."));
+    tap(120, 271);
+    assert(wifi_requests == 1);
+    status.direct = true;
+    dash_ui_set_wifi_status(&status);
+    assert(text("Connected to campus") && text("Hotspot list unavailable") && !text("Kiki main board"));
+    tap(120, 271);
+    assert(wifi_requests == 2 && !wifi_direct);
+    click();
+    assert(dash_ui_get_tool() == DASH_TOOL_NONE);
+    lv_indev_delete(finger);
 }
 
 static void test_plug_lock(lv_display_t *display)
@@ -179,8 +287,9 @@ int main(void)
     dash_ui_knob(DASH_KNOB_HOLD_TURN, 8); assert(dash_ui_get_page() == DASH_PAGE_ROOM);
     dash_ui_set_page(DASH_PAGE_TOOLS, false);
     dash_ui_knob(DASH_KNOB_TURN, -1);
-    click(); assert(dash_ui_get_tool() == DASH_TOOL_HEALTH);
+    click(); assert(dash_ui_get_tool() == DASH_TOOL_WIFI);
     click(); assert(dash_ui_get_tool() == DASH_TOOL_NONE);
+    test_wifi_tool(d);
     dash_ui_knob(DASH_KNOB_TURN, 1);
     click(); assert(dash_ui_get_tool() == DASH_TOOL_POMODORO);
     dash_ui_pomo_duration_restore(27); update(); assert(text("Focus: 25 min"));
