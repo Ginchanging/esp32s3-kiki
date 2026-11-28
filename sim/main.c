@@ -1,7 +1,7 @@
 /*
  * macOS simulator for the ESP32-S3 desk dashboard.
  *
- * Interactive:  dash_sim [fixtures/ok.json] [--lang zh|en] [--tool pomodoro|calendar|sit|health|wifi] [--sit-demo]
+ * Interactive:  dash_sim [fixtures/ok.json] [--lang zh|en] [--tool pomodoro|calendar|sit|health|arcade|sign|music|wifi] [--sit-demo]
  *   mouse = touch (tap Kiki = meow, long-press Kiki = pomodoro), drag to swipe pages,
  *           drag up on the room = Tools, drag down on the Tools menu = room
  *   1..9  load the Nth fixture in the same folder      <- / ->  previous / next page (wraps)
@@ -14,15 +14,18 @@
  *   y / Y Kiki's diary / weekly report (normally written at 23:00, weekly on Sundays)
  *   [ / ] knob: turn (page context)    { / }  knob: press + turn (pages)
  *   k / K knob: context click / long press (pomodoro)
+ *   g     Now Playing on/off                      z       cycle the status sign (Tools > Status)
  *   q     quit
  *   A second small window shows the virtual status LED.
  *
  * Headless screenshot (no window):
  *   dash_sim --shot out.bmp --fixture f.json [--page N] [--lang zh|en] [--now EPOCH]
- *            [--tool pomodoro|calendar|sit|health|wifi]  (--page 3 opens the toolbox)
+ *            [--tool pomodoro|calendar|sit|health|arcade|sign|music|wifi]  (--page 3 opens the toolbox)
  *            [--muse "text"] [--iphone "text"] [--event] [--scale 2] [--act N] [--night] [--react N]
  *            [--look name] [--ms N]   (--ms: let animations run N ms before the shot)
  *            [--sit-demo]             (labelled desk-break animation)
+ *            [--music "title - artist" | '{"p":1,"t":...}']  (Now Playing, as pushed to kikimusic)
+ *            [--sign dnd|onair|brb|sleep|custom:<text>]      (full-screen status sign)
  *            [--mi-done]              (Mi Home washer-done message + popup)
  *            [--diary day|week]       (Kiki's diary + popup)
  *            [--wifi-fault auth:5]    (Wi-Fi tool offline explanation, <stage>:<reason>)
@@ -57,7 +60,21 @@ static dash_led_timers_t led_timers;
 static int64_t fixture_now;      /* "now" from the fixture, 0 = real clock */
 static int64_t fixture_loaded_ms; /* wall ms when the fixture was loaded */
 static dash_sit_status_t fixture_sit = {.enabled = true, .range_cm = DASH_SIT_RANGE_CM};
-static const char *const tool_names[DASH_TOOL_COUNT] = {"none", "pomodoro", "calendar", "sit", "health", "wifi"};
+static const char *const tool_names[DASH_TOOL_COUNT] = {"none", "pomodoro", "calendar", "sit", "health",
+                                                        "arcade", "sign", "music", "wifi"};
+static const char *const sign_names[DASH_SIGN_COUNT] = {"off", "dnd", "onair", "brb", "sleep", "custom"};
+static const char *const sfx_names[DASH_SFX_COUNT] = {"none", "tick", "catch", "bonus", "miss", "win"};
+static const char *music_arg, *sign_arg; /* --music "title - artist", --sign dnd | custom:<text> */
+
+static void sim_sfx(dash_sfx_t sfx)
+{
+    printf("[sim] sfx=%s\n", (unsigned)sfx < DASH_SFX_COUNT ? sfx_names[sfx] : "?");
+}
+
+static void sim_arcade_save(uint32_t best, bool muted)
+{
+    printf("[sim] arcade best=%u muted=%d\n", (unsigned)best, muted);
+}
 static dash_wifi_status_t sim_wifi = {
     .paired = true, .have_profile = true, .online = true,
     .extension_known = true, .upstream = true, .list_valid = true, .count = 5,
@@ -631,12 +648,28 @@ static bool write_bmp(const char *path, int scale)
     return true;
 }
 
+static void apply_music(const char *text, int64_t now)
+{
+    int64_t ts;
+    if (text && !dash_music_parse(text, strlen(text), now, &state.music, &ts)) {
+        fprintf(stderr, "--music: not a Now Playing payload\n");
+    }
+}
+
 static void select_initial_view(int page, dash_tool_t tool)
 {
+    dash_ui_set_sfx_cb(sim_sfx);
+    dash_ui_set_arcade_save_cb(sim_arcade_save);
     dash_ui_set_sit_status(&fixture_sit);
     dash_ui_set_wifi_status(&sim_wifi);
+    apply_music(music_arg, fixture_now ? fixture_now : (int64_t)time(NULL));
     if (tool != DASH_TOOL_NONE) dash_ui_open_tool(tool);
     else dash_ui_set_page(page, false);
+    if (sign_arg) {
+        const char *custom = !strncmp(sign_arg, "custom:", 7) ? sign_arg + 7 : NULL;
+        int mode = custom ? DASH_SIGN_CUSTOM : name_index(sign_arg, sign_names, DASH_SIGN_COUNT);
+        dash_ui_sign_set(mode < 0 ? DASH_SIGN_OFF : (dash_sign_mode_t)mode, custom);
+    }
 }
 
 static int run_shot(const char *out, const char *fixture, int page, dash_tool_t tool, dash_lang_t lang,
@@ -892,6 +925,15 @@ static void key_cb(lv_event_t *e)
     case 'K': dash_ui_knob(DASH_KNOB_LONG, 0); return;
     case 'y': write_diary(false); return;
     case 'Y': write_diary(true); return;
+    case 'g': { /* Now Playing on/off (as the Mac script would push it) */
+        static const char *const demo = "{\"v\":1,\"p\":1,\"t\":\"晴天\",\"a\":\"周杰伦\",\"s\":\"mac\",\"d\":269,\"e\":42}";
+        apply_music(dash_music_active(&state.music, sim_now(), NULL) ? "{\"v\":1,\"p\":0}" : demo, sim_now());
+        dash_ui_update(&state, sim_now());
+        return;
+    }
+    case 'z': /* cycle the status sign */
+        dash_ui_sign_set((dash_sign_mode_t)((dash_ui_get_sign() + 1) % DASH_SIGN_CUSTOM), NULL);
+        return;
     default: break;
     }
     if (k == 'a' || k == 'A') {
@@ -1123,7 +1165,7 @@ int main(int argc, char **argv)
         } else if (!strcmp(a, "--tool") && v) {
             int selected = name_index(v, tool_names, DASH_TOOL_COUNT);
             if (selected <= DASH_TOOL_NONE) {
-                fprintf(stderr, "--tool expects pomodoro, calendar, sit, or health\n");
+                fprintf(stderr, "--tool expects pomodoro, calendar, sit, health, arcade, sign, music or wifi\n");
                 return 2;
             }
             tool = (dash_tool_t)selected;
@@ -1136,6 +1178,10 @@ int main(int argc, char **argv)
             muse = v, ++i;
         } else if (!strcmp(a, "--iphone") && v) {
             iphone = v, ++i;
+        } else if (!strcmp(a, "--music") && v) {
+            music_arg = v, ++i;
+        } else if (!strcmp(a, "--sign") && v) {
+            sign_arg = v, ++i;
         } else if (!strcmp(a, "--scale") && v) {
             scale = atoi(v) < 1 ? 1 : atoi(v), ++i;
         } else if (!strcmp(a, "--event")) {

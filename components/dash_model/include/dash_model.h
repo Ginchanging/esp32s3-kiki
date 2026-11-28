@@ -15,6 +15,7 @@
 #include "dash_calendar.h"
 #include "dash_health.h"
 #include "dash_idle.h"
+#include "dash_music.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -231,6 +232,7 @@ typedef struct {
     bool mqtt_connected;
     bool sensor_valid;
     float temp_c, humidity;
+    dash_music_t music; /* Now Playing from the Bemfa topic kikimusic; never a mailbox message */
 
     /* --- Muse alerts, newest first --- */
     int muse_count;
@@ -241,7 +243,19 @@ typedef struct {
     bool night;           /* sleep time: LED off, dim screen */
     uint8_t pomo_phase;   /* dash_pomo_phase_t */
     uint8_t pomo_percent; /* progress of the current phase, 0..100 */
+    uint8_t sign_mode;    /* dash_sign_mode_t: the full-screen status sign */
 } dash_state_t;
+
+/* Full-screen status sign (Tools). The LED follows it below short notification flashes. */
+typedef enum {
+    DASH_SIGN_OFF = 0,
+    DASH_SIGN_DND,   /* focusing, do not disturb */
+    DASH_SIGN_ONAIR, /* in a meeting / call */
+    DASH_SIGN_BRB,   /* be right back, with the minutes away */
+    DASH_SIGN_SLEEP, /* resting */
+    DASH_SIGN_CUSTOM,
+    DASH_SIGN_COUNT,
+} dash_sign_mode_t;
 
 typedef enum { DASH_POMO_IDLE = 0, DASH_POMO_FOCUS, DASH_POMO_BREAK, DASH_POMO_PAUSED } dash_pomo_phase_t;
 
@@ -342,6 +356,11 @@ typedef enum {
     DASH_LED_AGENT_DONE,  /* AI agent finished: green blink */
     DASH_LED_AGENT_ATTN,  /* AI agent needs you: yellow fast blink */
     DASH_LED_AGENT_ERROR, /* AI agent failed: red fast blink */
+    DASH_LED_SIGN_DND,    /* status sign: soft red breathing */
+    DASH_LED_SIGN_ONAIR,  /* status sign: steady magenta */
+    DASH_LED_SIGN_BRB,    /* status sign: warm yellow, slow breathing */
+    DASH_LED_SIGN_SLEEP,  /* status sign: dim violet, slow breathing */
+    DASH_LED_SIGN_CUSTOM, /* status sign: soft cyan breathing */
 } dash_led_pattern_t;
 
 typedef struct {

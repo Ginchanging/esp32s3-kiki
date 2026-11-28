@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Render simulator screenshots into shots/ plus contact sheets (shots/sheet_*.png):
 #   sheet_pages_zh / _en   the 7 outer pages
-#   sheet_tools           the 4 tools in both languages
+#   sheet_tools           the tools in both languages
+#   sheet_fun             status signs, Now Playing and the knob arcade
 #   sheet_routine          Kiki through the day (every activity)
 #   sheet_reactions        CI pass / fail / start, server down / up, Muse, touch, morning
 #   sheet_moods            worried / nervous / confused, night, offline, boot
@@ -33,7 +34,27 @@ for lang in zh en; do
   shot "tool_calendar_$lang" --fixture "$FX/16_calendar.json" --tool calendar --lang "$lang"
   shot "tool_sit_$lang" --fixture "$FX/23_sit.json" --tool sit --lang "$lang"
   shot "tool_health_$lang" --fixture "$FX/20_health.json" --tool health --lang "$lang"
+  shot "tool_arcade_$lang" --fixture "$FX/1_ok.json" --tool arcade --lang "$lang"
+  shot "tool_sign_$lang" --fixture "$FX/1_ok.json" --tool sign --lang "$lang"
+  shot "tool_music_$lang" --fixture "$FX/1_ok.json" --tool music --lang "$lang" \
+    --music '{"v":1,"p":1,"t":"晴天","a":"周杰伦","s":"mac","d":269,"e":42}'
+  shot "tool_wifi_$lang" --fixture "$FX/1_ok.json" --tool wifi --lang "$lang"
 done
+for sign in dnd onair brb sleep; do
+  shot "fun_sign_$sign" --fixture "$FX/1_ok.json" --sign "$sign"
+done
+shot "fun_sign_onair_en" --fixture "$FX/1_ok.json" --sign onair --lang en
+shot "fun_sign_custom" --fixture "$FX/1_ok.json" --sign "custom:午饭去啦，一点回来"
+shot "fun_music_room" --fixture "$FX/1_ok.json" --music "夜曲 - 周杰伦" --ms 300
+shot "fun_music_idle" --fixture "$FX/1_ok.json" --tool music
+shot "fun_music_paused_en" --fixture "$FX/1_ok.json" --tool music --lang en \
+  --music '{"v":1,"p":0,"t":"Lemon","a":"米津玄师","s":"mac","d":256,"e":101}'
+shot "fun_fish_ready" --fixture "$FX/1_ok.json" --tool arcade --knob 'click;wait:500'
+shot "fun_fish_play" --fixture "$FX/1_ok.json" --tool arcade --knob 'click;wait:500;click;wait:3500;turn:4;wait:800'
+shot "fun_fish_play_en" --fixture "$FX/1_ok.json" --tool arcade --lang en --knob 'click;wait:500;click;wait:2500'
+shot "fun_wheel" --fixture "$FX/1_ok.json" --tool arcade --knob 'turn:1;wait:400;click;wait:500'
+shot "fun_wheel_spin" --fixture "$FX/1_ok.json" --tool arcade --knob 'turn:1;wait:400;click;wait:500;turn:8;wait:600'
+shot "fun_wheel_done_en" --fixture "$FX/1_ok.json" --tool arcade --lang en --knob 'turn:1;wait:400;click;wait:500;turn:8;wait:6000'
 acts=(sleep exercise breakfast class lunch nap code dinner free wash sunbathe)
 for i in "${!acts[@]}"; do
   shot "act_${i}_${acts[$i]}" --fixture "$FX/1_ok.json" --act "$i" --ms 300
@@ -121,6 +142,7 @@ sheet("reactions", "react_", 4)
 sheet("moods", "mood_", 3)
 sheet("details", "det_", 3)
 sheet("sit", "sit_", 2)
+sheet("fun", "fun_", 5)
 sheet("flights", "flight_", 4)
 sheet("calendar", "calendar_", 3)
 sheet("holidays", "holiday_", 4)

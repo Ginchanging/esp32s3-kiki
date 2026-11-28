@@ -66,6 +66,8 @@ static const anim_t idle_anim[DASH_IDLE_COUNT] = {
                             {DASH_LOOK_YARN, 900}),
 };
 
+/* Placeholder until the headphone looks are chosen: the happy note look, nodding. */
+static const anim_t listen_anim = ANIM(true, true, {DASH_LOOK_HAPPY, 420}, {DASH_LOOK_HAPPY, 420, 0, 4});
 static const anim_t pomo_focus_anim = ANIM(true, true, {DASH_LOOK_FOCUS, 300}, {DASH_LOOK_FOCUS_2, 300});
 static const anim_t pomo_break_anim =
     ANIM(true, true, {DASH_LOOK_YAWN, 1400}, {DASH_LOOK_TAIL, 900}, {DASH_LOOK_IDLE, 1600}, {DASH_LOOK_BLINK, 140});
@@ -180,6 +182,9 @@ static const anim_t *routine_anim(void)
     if (cat.ctx.pomo == DASH_POMO_BREAK) {
         return &pomo_break_anim;
     }
+    if (cat.ctx.listening) {
+        return &listen_anim;
+    }
     if (cat.ctx.activity == DASH_ACT_FREE) {
         int kind = cat.ctx.idle.kind;
         return &idle_anim[kind >= 0 && kind < DASH_IDLE_COUNT ? kind : DASH_IDLE_SIT];
@@ -189,7 +194,8 @@ static const anim_t *routine_anim(void)
 
 static bool free_time(void)
 {
-    return !cat.react && cat.ctx.activity == DASH_ACT_FREE && cat.ctx.pomo == DASH_POMO_IDLE;
+    return !cat.react && cat.ctx.activity == DASH_ACT_FREE && cat.ctx.pomo == DASH_POMO_IDLE &&
+           !cat.ctx.listening;
 }
 
 static uint32_t anim_duration(const anim_t *a)
