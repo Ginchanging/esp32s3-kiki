@@ -1,5 +1,6 @@
 #include <inttypes.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +27,9 @@ static atomic_uint gateway;
 static atomic_uint link_generation;
 static atomic_uint replies, timeouts, max_rtt_ms;
 static atomic_uint radar_gaps; /* polls that missed radar samples the extension no longer held */
+static atomic_uint pending_sfx; /* latest arcade sound to send (dash_sfx_t), 0 = none */
+static atomic_uint sfx_sent;
+static TaskHandle_t ext_task_handle;
 static SemaphoreHandle_t handoff_lock;
 static uint8_t main_mac[6];
 static struct {
@@ -457,15 +461,42 @@ static void consume_reply(ext_reports_t *reports, const kiki_ext_reply_t *reply,
     }
 }
 
+void app_ext_play_sfx(int sfx)
+{
+    if (sfx <= DASH_SFX_NONE || sfx >= DASH_SFX_COUNT || !ext_task_handle) return;
+    atomic_store(&pending_sfx, (unsigned)sfx); /* a newer sound replaces one not yet sent */
+    xTaskNotifyGive(ext_task_handle);
+}
+
+/* Fire and forget on the poll socket: the extension never answers a sound. */
+static void send_sfx(int fd)
+{
+    unsigned sfx = atomic_exchange(&pending_sfx, 0);
+    if (!sfx || fd < 0) return;
+    const kiki_ext_request_t request = {
+        .magic = htonl(KIKI_EXT_MAGIC), .nonce = esp_random(), .command = htonl(KIKI_EXT_SFX + sfx),
+    };
+    if (send(fd, &request, sizeof(request), MSG_DONTWAIT) == sizeof(request)) atomic_fetch_add(&sfx_sent, 1);
+}
+
 void app_ext_task(void *arg)
 {
     bool remote = false;
     ext_reports_t reports = {0};
     int fd = -1;
-    uint64_t next_wifi = 0, next_info = 0, last_reply_ms = 0, link_up_ms = 0;
+    uint64_t next_wifi = 0, next_info = 0, last_reply_ms = 0, link_up_ms = 0, next_cycle = 0;
     unsigned generation = 0, replies_seen = 0;
     bool info_linked = false;
+    ext_task_handle = xTaskGetCurrentTaskHandle();
     for (;;) {
+        /* Sounds go out as soon as they are asked for; the 200 ms poll cycle keeps its pace. */
+        send_sfx(fd);
+        uint64_t cycle_now = esp_timer_get_time() / 1000;
+        if (cycle_now < next_cycle) {
+            TickType_t wait = pdMS_TO_TICKS(next_cycle - cycle_now);
+            ulTaskNotifyTake(pdTRUE, wait ? wait : 1);
+            continue;
+        }
         if (generation != atomic_load(&link_generation)) {
             generation = atomic_load(&link_generation);
             next_wifi = 0;
@@ -535,7 +566,7 @@ void app_ext_task(void *arg)
             link_up_ms = 0;
         }
         if (remote) app_sensor_remote_poll(esp_timer_get_time() / 1000);
-        vTaskDelay(pdMS_TO_TICKS(200));
+        next_cycle = esp_timer_get_time() / 1000 + 200; /* as before: 200 ms after the work */
     }
 }
 
@@ -546,11 +577,11 @@ bool app_ext_command(const char *line)
         app_wifi_get_status(&status);
         printf(CAMPUS_USB_PREFIX "ext role=dashboard selected=%d connected=%d direct=%d paired=%d phase=%d "
                "clients_valid=%d clients=%u upstream=%d replies=%u timeouts=%u max_rtt_ms=%u "
-               "radar_gaps=%u\n",
+               "radar_gaps=%u sfx_sent=%u\n",
                campus_net_uses_hotspot(), status.online, status.direct, status.paired, status.phase,
                status.list_valid, (unsigned)status.count, status.upstream,
                atomic_load(&replies), atomic_load(&timeouts), atomic_load(&max_rtt_ms),
-               atomic_load(&radar_gaps));
+               atomic_load(&radar_gaps), atomic_load(&sfx_sent));
         app_ext_ota_print_status(CAMPUS_USB_PREFIX);
         app_sensor_print_status(CAMPUS_USB_PREFIX);
         app_sit_print_status(CAMPUS_USB_PREFIX);
@@ -563,6 +594,11 @@ bool app_ext_command(const char *line)
             close(fd);
         }
         printf(CAMPUS_USB_PREFIX "ext_tone ok=%d err=%s\n", err == ESP_OK, esp_err_to_name(err));
+    } else if (!strncmp(line, "EXT SFX ", 8)) {
+        int sfx = atoi(line + 8);
+        bool ok = sfx > DASH_SFX_NONE && sfx < DASH_SFX_COUNT && campus_net_uses_hotspot();
+        if (ok) app_ext_play_sfx(sfx);
+        printf(CAMPUS_USB_PREFIX "ext_sfx queued=%d id=%d\n", ok, sfx);
     } else if (!strcmp(line, "EXT SONG")) {
         int fd = open_gateway();
         kiki_ext_reply_t reply;

@@ -186,6 +186,18 @@ void app_agent_arrived(const dash_muse_msg_t *m, int64_t ts)
     app_unlock(true);
 }
 
+bool app_music_arrived(const char *payload, size_t len, int64_t now, bool replayed)
+{
+    static dash_music_t m; /* off the MQTT task stack */
+    int64_t sent_ts;
+    if (!dash_music_parse(payload, len, now, &m, &sent_ts)) return false;
+    if (replayed && m.playing && !dash_music_replay_ok(sent_ts, now)) return false;
+    dash_state_t *st = app_lock();
+    st->music = m;
+    app_unlock(true);
+    return true;
+}
+
 void app_request_lang(dash_lang_t lang)
 {
     lang_requested = lang;
@@ -396,6 +408,26 @@ bool app_take_mi_request(char *dev, size_t n, int *on, int *bri)
 
 static char cat_req[64];
 static volatile bool cat_req_pending;
+static char ui_req[300];
+static volatile bool ui_req_pending;
+
+void app_ui_request(const char *line)
+{
+    app_lock();
+    snprintf(ui_req, sizeof(ui_req), "%s", line);
+    ui_req_pending = true;
+    app_unlock(false);
+}
+
+bool app_take_ui_request(char *out, size_t n)
+{
+    if (!ui_req_pending) return false;
+    app_lock();
+    snprintf(out, n, "%s", ui_req);
+    ui_req_pending = false;
+    app_unlock(false);
+    return true;
+}
 
 void app_cat_request(const char *args)
 {

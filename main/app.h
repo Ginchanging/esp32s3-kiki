@@ -24,6 +24,16 @@ dash_led_timers_t *app_led_timers_locked(void);
 void app_text_alert_arrived(dash_msg_src_t src, const char *utf8, int64_t ts);
 /* An AI agent push (agentalert topic or the AGENT serial command). */
 void app_agent_arrived(const dash_muse_msg_t *m, int64_t ts);
+/* Now Playing (kikimusic topic or the MUSIC serial command): dashboard state only, never the
+ * mailbox, LED or popups. replayed = it came right after (re)subscribing, when Bemfa resends
+ * the topic's last message: only a fresh JSON push is shown then. */
+bool app_music_arrived(const char *payload, size_t len, int64_t now, bool replayed);
+
+/* SIGN / WHEEL serial commands, applied by the UI task. */
+#define DASH_SIGN_TEXT 96   /* custom sign text, NVS dash/sign_text */
+#define DASH_WHEEL_TEXT 200 /* custom wheel options (CSV), NVS dash/wheel */
+void app_ui_request(const char *line);
+bool app_take_ui_request(char *out, size_t n);
 
 /* UI language request from the serial command; consumed by the UI task. */
 void app_request_lang(dash_lang_t lang);
@@ -152,6 +162,8 @@ bool app_wifi_request(bool direct);
 void app_wifi_get_status(dash_wifi_status_t *out);
 void app_ext_task(void *arg);
 bool app_ext_command(const char *line);
+/* Arcade sound on the extension's speaker: never blocks, the extension task sends it. */
+void app_ext_play_sfx(int sfx);
 
 /* Hub endpoint; the certificate is pinned (main/certs/hub.pem). */
 #define DASH_HUB_BASE "https://8.138.138.222:8443"
@@ -168,6 +180,7 @@ bool app_ext_command(const char *line);
 #define MUSE_TOPIC "musealert"
 #define AGENT_TOPIC "agentalert" /* github.com/Ginchanging/agent-bemfa-notify */
 #define IPHONE_TOPIC "iPhone"
+#define MUSIC_TOPIC "kikimusic" /* Now Playing; see dash_music.h */
 
 #define LED_DEFAULT_GPIO 48
 /* KY-016 common cathode: photo order B / G / R / -, with - connected to GND. */

@@ -375,6 +375,10 @@ def extension_command(args, device):
         return 0 if any(r.startswith("ext_tone ok=1") for r in device.request("EXT TONE")) else 1
     if args.action == "ext-song":
         return 0 if any(r.startswith("ext_song ok=1") for r in device.request("EXT SONG")) else 1
+    if args.action == "ext-sfx":
+        if args.value not in ("1", "2", "3", "4", "5"):
+            raise ValueError("用法：ext sfx 1..5（1 转盘哒、2 接鱼、3 金鱼、4 失误、5 胜利）")
+        return 0 if any(r.startswith("ext_sfx queued=1") for r in device.request(f"EXT SFX {args.value}")) else 1
     if args.action == "ext-resume":
         replies = device.request("EXT UPSTREAM RESUME", timeout=5)
         return 0 if "ext_upstream queued=1" in replies else 1
@@ -526,9 +530,10 @@ def main():
     parser.add_argument("action", choices=("flash", "setup", "status", "scan", "retry", "clear",
                                            "dash", "token", "bemfa", "lang", "demo", "muse",
                                            "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit",
+                                           "music", "sign", "wheel",
                                            "ext-flash", "ext-setup", "ext-ap", "ext-status", "ext-pair",
                                            "ext-campus", "ext-hotspot", "ext-resume", "ext-tone",
-                                           "ext-song"))
+                                           "ext-song", "ext-sfx"))
     parser.add_argument("value", nargs="?",
                         help="lang: zh/en；demo: ok/gh_failed/gh_running/server_down/flight/health/off；"
                              "muse: 提醒文字；led: GPIO 号或 off；token/bemfa: clear；sit: status/on/off/range <cm>/demo")
@@ -602,6 +607,48 @@ def main():
                                       "m": text or "这是一条测试推送"}, ensure_ascii=False)
                 device.request("AGENT " + payload.encode("utf-8").hex())
                 return 0
+            if args.action == "music":
+                value = (args.value or "off").strip()
+                if value == "off":
+                    payload = "off"
+                else:
+                    title, sep, artist = value.rpartition(" - ")
+                    if not sep:
+                        title, artist = value, ""
+                    payload = json.dumps({"v": 1, "p": 1, "t": title, "a": artist, "s": "usb",
+                                          "ts": int(time.time())}, ensure_ascii=False)
+                data = payload.encode("utf-8")
+                if len(data) > 256:
+                    raise ValueError("歌名太长：巴法云单条消息最多 256 字节。")
+                replies = device.request("MUSIC " + (payload if payload == "off" else data.hex()))
+                return 0 if any(r.startswith("music injected=1") for r in replies) else 1
+            if args.action == "sign":
+                mode, _, text = (args.value or "").strip().partition(" ")
+                if mode == "custom":
+                    data = text.strip().encode("utf-8")
+                    if not data or len(data) > 95:
+                        raise ValueError("自定义状态牌文字 1–95 字节（约 30 个汉字）。")
+                    command = "SIGN custom " + data.hex()
+                elif mode in ("off", "dnd", "onair", "brb", "sleep"):
+                    command = "SIGN " + mode
+                else:
+                    raise ValueError("用法：sign dnd|onair|brb|sleep|off | custom 文字")
+                return 0 if any(r.startswith("sign mode=") for r in device.request(command)) else 1
+            if args.action == "wheel":
+                value = (args.value or "").strip()
+                if not value:
+                    raise ValueError("用法：wheel \"猪脚饭,麻辣烫,拉面\" | reset")
+                if value == "reset":
+                    command = "WHEEL reset"
+                else:
+                    options = [o.strip() for o in value.replace("，", ",").split(",") if o.strip()]
+                    if not 2 <= len(options) <= 8 or any(len(o.encode("utf-8")) > 23 for o in options):
+                        raise ValueError("转盘需要 2–8 个选项，每项最多 23 字节（约 7 个汉字）。")
+                    data = ",".join(options).encode("utf-8")
+                    if len(data) > 199:
+                        raise ValueError("选项总长最多 199 字节。")
+                    command = "WHEEL " + data.hex()
+                return 0 if any(r.startswith("wheel ") and "saved=1" in r for r in device.request(command)) else 1
             if args.action == "muse":
                 text = (args.value or "这是一条测试提醒。").encode("utf-8")
                 if len(text) > 256:

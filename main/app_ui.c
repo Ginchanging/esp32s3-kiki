@@ -245,6 +245,40 @@ static void save_pomo_duration(int minutes)
     app_nvs_set_u32("dash", "pomo_focus", (uint32_t)minutes);
 }
 
+/* Arcade: the fish game's best score and the mute switch (NVS dash/fish_best, dash/sfx_mute). */
+static uint32_t saved_best, saved_mute;
+
+static void save_arcade(uint32_t best, bool muted)
+{
+    if (best != saved_best && app_nvs_set_u32("dash", "fish_best", best) == ESP_OK) saved_best = best;
+    if ((uint32_t)muted != saved_mute && app_nvs_set_u32("dash", "sfx_mute", muted) == ESP_OK) saved_mute = muted;
+}
+
+/* Arcade sounds go to the extension's speaker, never at night (a dorm). */
+static void play_sfx(dash_sfx_t sfx)
+{
+    bool night;
+    uint8_t phase, pct;
+    dash_ui_get_status(&night, &phase, &pct);
+    if (!night) app_ext_play_sfx((int)sfx);
+}
+
+/* SIGN / WHEEL from the serial port */
+static void apply_ui_request(const char *line)
+{
+    static const char *const modes[] = {"off", "dnd", "onair", "brb", "sleep"};
+    if (!strncmp(line, "SIGN custom ", 12)) {
+        dash_ui_sign_set(DASH_SIGN_CUSTOM, line + 12);
+    } else if (!strncmp(line, "SIGN ", 5)) {
+        for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+            if (!strcmp(line + 5, modes[i])) dash_ui_sign_set((dash_sign_mode_t)i, NULL);
+        }
+    } else if (!strncmp(line, "WHEEL ", 6)) {
+        int n = dash_ui_wheel_set_custom(line + 6);
+        printf("dash: wheel options=%d\n", n);
+    }
+}
+
 /* Kiki's diary: 0 = none pending, 1 = daily, 2 = weekly (CAT diary [week]) */
 static int diary_forced;
 static uint32_t diary_day; /* dash_local_day() of the last diary (NVS dash/diary_day) */
@@ -320,6 +354,18 @@ void ui_task(void *arg)
         dash_ui_pomo_week_restore(week);
     }
     app_nvs_get_u32("dash", "diary_day", &diary_day);
+    app_nvs_get_u32("dash", "fish_best", &saved_best);
+    app_nvs_get_u32("dash", "sfx_mute", &saved_mute);
+    dash_ui_arcade_restore(saved_best, saved_mute != 0);
+    dash_ui_set_arcade_save_cb(save_arcade);
+    dash_ui_set_sfx_cb(play_sfx);
+    {
+        static char text[DASH_WHEEL_TEXT]; /* also holds the sign text; read once at start */
+        if (app_nvs_get_str("dash", "wheel", text, sizeof(text)) == ESP_OK) dash_ui_wheel_set_custom(text);
+        if (app_nvs_get_str("dash", "sign_text", text, DASH_SIGN_TEXT) == ESP_OK) {
+            dash_ui_sign_set(DASH_SIGN_OFF, text);
+        }
+    }
     dash_ui_set_pomo_cb(save_pomo);
     dash_ui_set_mi_cb(app_request_mi); /* taps on the 米家 page; the fetch task sends them */
     dash_ui_set_calendar_cb(app_request_calendar);
@@ -382,6 +428,11 @@ void ui_task(void *arg)
         char cat_req[64];
         if (app_take_cat_request(cat_req, sizeof(cat_req))) {
             apply_cat_request(cat_req);
+        }
+        static char ui_req[300];
+        if (app_take_ui_request(ui_req, sizeof(ui_req))) {
+            apply_ui_request(ui_req);
+            next_update = 0; /* the LED follows a new sign at once */
         }
         int knob_ev, knob_steps;
         uint32_t knob_at;
@@ -454,6 +505,7 @@ void ui_task(void *arg)
             s2->night = night;
             s2->pomo_phase = phase;
             s2->pomo_percent = pct;
+            s2->sign_mode = (uint8_t)dash_ui_get_sign();
             app_unlock(false);
 
             bool sit_demo;
