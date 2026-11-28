@@ -29,6 +29,15 @@ with tempfile.TemporaryDirectory(prefix="kiki-health-ui-") as tmp:
     assert "page 0 -> 6" in out, out
     out, _ = run("home", "--tool", "health", "--swipe", "tap:120,40,2")
     assert "page 3 -> 0  tool health -> none" in out, out
+    # The back button's hit area reaches into the top bar and over the title start,
+    # but stops above the tabs.
+    for name, point in (("back-arrow", "26,37"), ("back-corner", "3,3"), ("back-edge", "95,54")):
+        out, _ = run(name, "--tool", "health", "--swipe", f"tap:{point},1")
+        assert "page 3 -> 3  tool health -> none" in out, (name, out)
+    out, _ = run("below-back", "--tool", "health", "--swipe", "tap:40,57,1")
+    assert "page 3 -> 3  tool health -> health" in out, out
+    out, _ = run("menu-corner", "--page", "3", "--swipe", "tap:3,3,1")
+    assert "page 3 -> 3  tool none -> none" in out, out
     # Swipe up on the room opens the Tools menu; starting on the CI chip must not tap it.
     out, _ = run("tap-chip", "--swipe", "tap:35,278,1")
     assert "page 0 -> 1" in out, out

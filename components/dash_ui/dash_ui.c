@@ -71,7 +71,7 @@ static struct {
     lv_obj_t *scr;
     lv_obj_t *top_bar, *top_time, *top_fresh, *top_mqtt, *top_wifi, *lang_btn;
     lv_obj_t *tv, *tiles[DASH_UI_PAGES], *dots[DASH_UI_PAGES];
-    lv_obj_t *tool_menu, *tool_back, *tool_pane[DASH_TOOL_COUNT];
+    lv_obj_t *tool_menu, *tool_back, *tool_back_hit, *tool_pane[DASH_TOOL_COUNT];
     dash_tool_t tool, tool_focus;
     dash_sit_status_t sit_status;
     dash_wifi_status_t wifi_status;
@@ -652,6 +652,7 @@ static void show_tool_view(void)
     }
     show(ui.tool_menu, ui.tool == DASH_TOOL_NONE);
     show(ui.tool_back, ui.tool != DASH_TOOL_NONE);
+    show(ui.tool_back_hit, ui.tool != DASH_TOOL_NONE);
     for (int i = DASH_TOOL_POMODORO; i < DASH_TOOL_COUNT; ++i) {
         if (ui.tool_pane[i]) show(ui.tool_pane[i], (int)ui.tool == i);
     }
@@ -1552,6 +1553,11 @@ static void tool_back_clicked(lv_event_t *e)
     if (!dash_ota_ui_active()) select_tool(DASH_TOOL_NONE);
 }
 
+static void tool_back_pressed(lv_event_t *e)
+{
+    lv_obj_set_state(ui.tool_back, LV_STATE_PRESSED, lv_event_get_code(e) == LV_EVENT_PRESSED);
+}
+
 static void build_tools(lv_obj_t *parent)
 {
     ui.tool_menu = tool_container(parent);
@@ -1564,12 +1570,23 @@ static void build_tools(lv_obj_t *parent)
     lv_obj_t *b = ui.tool_back = box(parent, 10, 1, 32, 25, T_CARD);
     lv_obj_set_style_radius(b, 5, 0);
     lv_obj_set_style_bg_color(b, hex(T_LINE), LV_STATE_PRESSED);
-    lv_obj_set_clickable(b, true);
-    lv_obj_set_ext_click_area(b, 4);
-    lv_obj_add_event_cb(b, tool_back_clicked, LV_EVENT_CLICKED, NULL);
     lv_obj_t *arrow = label(b, F.icon, T_ACCENT, 0, 0);
     lv_label_set_text(arrow, LV_SYMBOL_LEFT);
     lv_obj_center(arrow);
+    /* The 32x25 button is a small target in the corner, and a hit area inside the tile
+     * cannot reach above it. This invisible area lies on the screen instead: it also
+     * covers the unclickable left of the top bar and the start of the title. Its
+     * bottom edge (tile y 30) stays above the calendar days and health tabs. */
+    lv_obj_t *hit = ui.tool_back_hit = lv_obj_create(lv_obj_get_screen(parent));
+    lv_obj_remove_style_all(hit);
+    lv_obj_set_pos(hit, 0, 0);
+    lv_obj_set_size(hit, 96, TOP_H + 31);
+    lv_obj_set_scrollable(hit, false);
+    lv_obj_set_hidden(hit, true);
+    lv_obj_add_event_cb(hit, tool_back_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(hit, tool_back_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(hit, tool_back_pressed, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(hit, tool_back_pressed, LV_EVENT_PRESS_LOST, NULL);
 }
 
 static void build(void)
