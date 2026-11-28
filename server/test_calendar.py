@@ -63,6 +63,15 @@ class CalendarTest(unittest.TestCase):
         self.assertEqual(len(self.cal.snapshot("2026-11-14")["events"]), 1)
         self.assertEqual(len(self.cal.snapshot("2026-11-15")["events"]), 0)
 
+    def test_zero_length_timed_event_is_a_point(self):
+        self.ha.data["calendar.life"] = [event("2026-11-13T19:30:00+08:00", "2026-11-13T19:30:00+08:00", "演出")]
+        s = self.poll()
+        start = int(dt.datetime(2026, 11, 13, 19, 30, tzinfo=TZ).timestamp())
+        self.assertEqual((s["events"][0]["start"], s["events"][0]["end"]), (start, start+1))
+        self.assertEqual(s["counts"], [1, 0, 0, 0, 0, 0, 0])
+        self.ha.data["calendar.life"] = [event("2026-11-13", "2026-11-13")]
+        self.assertFalse(self.cal.poll())
+
     def test_multiple_sources_overlap_cancel_and_recurrence_instances(self):
         e = event("2026-11-13T08:00:00Z", "2026-11-13T09:00:00Z", uid="weekly")
         self.ha.data["calendar.study"] = [e, e, event("2026-11-14T08:00:00Z", "2026-11-14T09:00:00Z", uid="weekly"),

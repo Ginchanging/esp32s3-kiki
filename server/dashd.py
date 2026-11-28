@@ -663,6 +663,11 @@ class CalendarHub:
                         continue
                     a, all_day = self.event_time(event["start"])
                     b, end_all_day = self.event_time(event["end"])
+                    if b == a and not all_day:
+                        # RFC 5545: a DATE-TIME start without an end is a point in
+                        # time (ticket apps write these). The device requires
+                        # end > start, so a one-second end marks the point.
+                        b = a + 1
                     if b <= a or all_day != end_all_day:
                         raise ValueError("invalid event interval")
                     if b <= int(start.timestamp()) or a >= int(end.timestamp()):

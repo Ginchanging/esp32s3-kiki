@@ -112,6 +112,8 @@ static void event_time(const dash_calendar_event_t *event, char *buf, size_t n)
     char a[8], b[8];
     if (event->start < lo) snprintf(a, sizeof(a), "%s", "<");
     else dash_fmt_hhmm(event->start, a, sizeof(a));
+    /* The hub sends a zero-length (point) event with a one-second end. */
+    if (event->end-event->start <= 1) { snprintf(buf, n, "%s", a); return; }
     if (event->end > lo+86400) snprintf(b, sizeof(b), "%s", ">");
     else if (event->end == lo+86400) snprintf(b, sizeof(b), "24:00");
     else dash_fmt_hhmm(event->end, b, sizeof(b));
