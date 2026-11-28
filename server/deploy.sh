@@ -112,13 +112,41 @@ fi
 EOF
 }
 
+# health.py trusts only phone reports proven by HA's kiki_health_reports component,
+# which deploy_ha installs. Without it every report is silently discarded, so a
+# hub deploy fails loudly when health is bound but HA lacks the current component.
+check_ha_health() {
+  local d=homeassistant/custom_components/kiki_health_reports
+  ssh esp-hub "bash -s $(shasum -a 256 "$d/__init__.py" | cut -c1-64) $(shasum -a 256 "$d/manifest.json" | cut -c1-64)" <<'EOF'
+python3 -c 'import json,sys; sys.exit(not json.load(open("/etc/esp-dash/health.json")).get("enabled"))' 2>/dev/null || exit 0
+c=/opt/homeassistant/config
+hash_of() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
+if [ "$(hash_of $c/custom_components/kiki_health_reports/__init__.py)" != "$1" ] ||
+   [ "$(hash_of $c/custom_components/kiki_health_reports/manifest.json)" != "$2" ]; then
+  problem="HA's kiki_health_reports component is missing or outdated"
+elif ! grep -q '^kiki_health_reports:' $c/configuration.yaml; then
+  problem="HA's configuration.yaml does not enable kiki_health_reports"
+elif [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+        -H "Authorization: Bearer $(cat /etc/esp-dash/ha_token)" \
+        http://127.0.0.1:8123/api/states/sensor.kiki_health_reports)" != 200 ]; then
+  problem="HA has not loaded kiki_health_reports (still starting, or setup failed)"
+fi
+if [ -n "${problem:-}" ]; then
+  echo "WARNING: Apple Health: $problem; the hub discards every phone report." >&2
+  echo "         Run: server/deploy.sh ha" >&2
+  exit 1
+fi
+echo "Apple Health: HA report proof OK"
+EOF
+}
+
 case "${1:-all}" in
-  hub) deploy_hub ;;
+  hub) deploy_hub; check_ha_health ;;
   ha) deploy_ha ;;
   ha-proxy) ssh esp-hub /opt/esp-dash/ha-proxy.sh ;;
   health) ssh esp-hub python3 /opt/esp-dash/ha_setup.py bind "${@:2}" ;;
   gcp) deploy_gcp ;;
   codex) deploy_codex ;;
-  all) deploy_hub; deploy_gcp; deploy_codex ;;
+  all) deploy_hub; deploy_gcp; deploy_codex; check_ha_health ;;
   *) echo "usage: $0 hub|gcp|codex|all|ha|ha-proxy|health [--device ID]" >&2; exit 2 ;;
 esac
