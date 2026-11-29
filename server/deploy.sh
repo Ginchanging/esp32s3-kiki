@@ -51,13 +51,15 @@ agent_unit() { # name services -> path of a filled-in unit file
 
 deploy_hub() {
   # ha_token is written on the hub by set_ha_token.sh; an empty one just disables Mi Home
-  ssh esp-hub 'install -d -m 700 /etc/esp-dash; [ -e /etc/esp-dash/ha_token ] || install -m 600 /dev/null /etc/esp-dash/ha_token; [ -e /etc/esp-dash/flights.json ] || install -m 600 /dev/null /etc/esp-dash/flights.json; [ -e /etc/esp-dash/health.json ] || install -m 600 /dev/null /etc/esp-dash/health.json'
-  local flight_creds=()
-  if [ -f "$SEC/flights.json" ]; then flight_creds=("$SEC/flights.json" flights.json); fi
+  ssh esp-hub 'install -d -m 700 /etc/esp-dash; [ -e /etc/esp-dash/ha_token ] || install -m 600 /dev/null /etc/esp-dash/ha_token; [ -e /etc/esp-dash/flights.json ] || install -m 600 /dev/null /etc/esp-dash/flights.json; [ -e /etc/esp-dash/health.json ] || install -m 600 /dev/null /etc/esp-dash/health.json; [ -e /etc/esp-dash/music_token ] || install -m 600 /dev/null /etc/esp-dash/music_token'
+  local extra_creds=()
+  if [ -f "$SEC/flights.json" ]; then extra_creds=("$SEC/flights.json" flights.json); fi
+  # Album-cover uploads from scripts/now_playing.py; an empty token makes the hub refuse them.
+  if [ -f "$SEC/music_token" ]; then extra_creds+=("$SEC/music_token" music_token); fi
   push esp-hub esp-dash-hub.service \
     certs/hub.pem hub.pem certs/hub.key hub.key \
     "$SEC/device_token" device_token "$SEC/agent_tokens.json" agent_tokens.json \
-    mihome.json mihome.json calendar.json calendar.json "${flight_creds[@]}"
+    mihome.json mihome.json calendar.json calendar.json "${extra_creds[@]}"
 }
 deploy_gcp() {
   push gcp-isbf "$(agent_unit gcp-isbf 'isbf-app=tcp:127.0.0.1:3000,caddy=tcp:127.0.0.1:443,docker=proc:dockerd')" \
