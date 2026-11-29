@@ -18,7 +18,7 @@ extern const char hub_pem_start[] asm("_binary_hub_pem_start");
 
 #define BODY_MAX 8192
 
-static char body[BODY_MAX + 1];
+static char *body; /* fetch task only, also used by the OTA polls */
 
 static void wipe(void *p, size_t n)
 {
@@ -163,6 +163,7 @@ void fetch_task(void *arg)
     char mi_dev[16];
     int mi_on, mi_bri;
     int64_t next_status = 0, next_flight = 0, next_calendar = 0;
+    int64_t next_body_retry = 0;
     for (;;) {
         if (!campus_net_wait_online(500)) {
             fetch_action_detail(NULL);
@@ -193,6 +194,22 @@ void fetch_task(void *arg)
             continue;
         }
         warned_no_token = false;
+
+        if (!body) {
+            int64_t now_ms = esp_timer_get_time() / 1000;
+            if (now_ms >= next_body_retry) {
+                body = app_malloc_prefer_psram(BODY_MAX + 1);
+                if (!body) {
+                    next_body_retry = now_ms + DASH_FETCH_PERIOD_MS;
+                    printf("dash: cannot allocate HTTPS response buffer, retrying in 30 s\n");
+                }
+            }
+            if (!body) {
+                fetch_action_detail(NULL);
+                vTaskDelay(pdMS_TO_TICKS(500));
+                continue;
+            }
+        }
 
         app_ota_poll(token, body, BODY_MAX);
         app_ext_ota_poll(token, body, BODY_MAX);

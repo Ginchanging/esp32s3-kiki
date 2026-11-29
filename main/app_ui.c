@@ -47,13 +47,6 @@ static uint32_t tick_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
-/* Internal RAM must stay free for AES-DMA bounce buffers (TLS and PEAP). */
-static void *pixel_alloc(size_t bytes)
-{
-    void *p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return p ? p : heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-}
-
 static size_t rle_encode(const uint16_t *px, size_t n, uint8_t *out)
 {
     size_t o = 0, i = 0;
@@ -372,7 +365,7 @@ void ui_task(void *arg)
     dash_ui_set_action_cb(app_request_action);
     dash_ui_set_wifi_cb(app_wifi_request);
     /* malloc keeps blocks up to 4 KiB internal; a 32x32 icon is exactly that. */
-    dash_ui_set_pixel_alloc(pixel_alloc, heap_caps_free);
+    dash_ui_set_pixel_alloc(app_malloc_prefer_psram, heap_caps_free);
     app_ota_ui_startup("ui_build");
     dash_ui_create(disp, lang == DASH_LANG_EN ? DASH_LANG_EN : DASH_LANG_ZH);
     dash_ui_set_lang_cb(save_lang);
@@ -387,8 +380,7 @@ void ui_task(void *arg)
     struct {
         dash_state_t state;
         app_action_reply_t action;
-    } *snapshot = heap_caps_malloc(sizeof(*snapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!snapshot) snapshot = heap_caps_malloc(sizeof(*snapshot), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    } *snapshot = app_malloc_prefer_psram(sizeof(*snapshot));
     if (!snapshot) {
         app_ota_ui_startup("ui_snapshot_alloc");
         printf("dash: cannot allocate UI snapshot\n");
@@ -408,10 +400,7 @@ void ui_task(void *arg)
         if (app_mirror_take_request(&mirror_on)) {
             if (mirror_on && !mirror_buffers) {
                 /* The USB driver copies these bytes into its own TX ring. */
-                mirror_buffers = heap_caps_malloc(sizeof(*mirror_buffers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                if (!mirror_buffers) {
-                    mirror_buffers = heap_caps_malloc(sizeof(*mirror_buffers), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-                }
+                mirror_buffers = app_malloc_prefer_psram(sizeof(*mirror_buffers));
                 if (!mirror_buffers) printf("dash: cannot allocate USB mirror buffers\n");
             }
             bool active = mirror_on && mirror_buffers;

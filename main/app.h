@@ -12,10 +12,13 @@
 #include "esp_err.h"
 
 /* --- shared dashboard state (guarded by a mutex) --- */
-void app_state_init(void);
+esp_err_t app_state_init(void);
 dash_state_t *app_lock(void); /* returns the state; call app_unlock() soon after */
 void app_unlock(bool changed);
 bool app_take_dirty(void);
+
+/* For non-DMA allocations. Use heap_caps_free() to release them. */
+void *app_malloc_prefer_psram(size_t size);
 
 /* LED timers live next to the state (same lock). */
 dash_led_timers_t *app_led_timers_locked(void);

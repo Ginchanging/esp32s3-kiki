@@ -4,6 +4,7 @@
 
 #include "app.h"
 #include "campus_net.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -11,7 +12,7 @@
 #include "nvs.h"
 
 static SemaphoreHandle_t lock;
-static dash_state_t state;
+static dash_state_t *state;
 static dash_led_timers_t led_timers;
 static volatile bool dirty = true;
 static volatile bool lang_pending;
@@ -39,11 +40,19 @@ typedef struct {
 } knob_msg_t;
 static QueueHandle_t knob_q; /* two producers (knob task, serial command), one consumer (UI) */
 
-void app_state_init(void)
+esp_err_t app_state_init(void)
 {
+    state = app_malloc_prefer_psram(sizeof(*state));
+    if (!state) return ESP_ERR_NO_MEM;
     lock = xSemaphoreCreateMutex();
+    if (!lock) {
+        heap_caps_free(state);
+        state = NULL;
+        return ESP_ERR_NO_MEM;
+    }
     knob_q = xQueueCreate(16, sizeof(knob_msg_t));
-    dash_state_init(&state);
+    dash_state_init(state);
+    return ESP_OK;
 }
 
 void app_knob_push(int ev, int steps)
@@ -70,7 +79,7 @@ bool app_knob_take(int *ev, int *steps, uint32_t *at_ms)
 dash_state_t *app_lock(void)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
-    return &state;
+    return state;
 }
 
 void app_unlock(bool changed)
