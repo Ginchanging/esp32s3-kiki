@@ -195,6 +195,32 @@ void app_agent_arrived(const dash_muse_msg_t *m, int64_t ts)
     app_unlock(true);
 }
 
+static struct {
+    char id[DASH_COVER_ID_LEN + 1];
+    uint16_t *px; /* owned here until the UI task takes it */
+} cover_slot;
+
+void app_cover_publish(const char *id, uint16_t *px)
+{
+    app_lock();
+    uint16_t *stale = cover_slot.px;
+    snprintf(cover_slot.id, sizeof(cover_slot.id), "%s", id);
+    cover_slot.px = px;
+    app_unlock(true);
+    heap_caps_free(stale); /* never picked up: a newer cover replaced it */
+}
+
+bool app_cover_take(char id[DASH_COVER_ID_LEN + 1], uint16_t **px)
+{
+    if (!cover_slot.px) return false; /* a racy peek; the lock decides */
+    app_lock();
+    *px = cover_slot.px;
+    memcpy(id, cover_slot.id, DASH_COVER_ID_LEN + 1);
+    cover_slot.px = NULL;
+    app_unlock(false);
+    return *px != NULL;
+}
+
 bool app_music_arrived(const char *payload, size_t len, int64_t now, bool replayed)
 {
     static dash_music_t m; /* off the MQTT task stack */

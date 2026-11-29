@@ -15,6 +15,7 @@
  *   [ / ] knob: turn (page context)    { / }  knob: press + turn (pages)
  *   k / K knob: context click / long press (pomodoro)
  *   g     Now Playing on/off                      z       cycle the status sign (Tools > Status)
+ *   G     labelled demo cover on/off (tap the music stage for the full-screen player)
  *   q     quit
  *   A second small window shows the virtual status LED.
  *
@@ -25,6 +26,8 @@
  *            [--look name] [--ms N]   (--ms: let animations run N ms before the shot)
  *            [--sit-demo]             (labelled desk-break animation)
  *            [--music "title - artist" | '{"p":1,"t":...}']  (Now Playing, as pushed to kikimusic)
+ *            [--cover demo|file.rgb565]  (its cover: labelled demo, or 200x200 RGB565 from
+ *                                         scripts/now_playing.py --save-cover)
  *            [--sign dnd|onair|brb|sleep|custom:<text>]      (full-screen status sign)
  *            [--mi-done]              (Mi Home washer-done message + popup)
  *            [--diary day|week]       (Kiki's diary + popup)
@@ -65,6 +68,7 @@ static const char *const tool_names[DASH_TOOL_COUNT] = {"none", "pomodoro", "cal
 static const char *const sign_names[DASH_SIGN_COUNT] = {"off", "dnd", "onair", "brb", "sleep", "custom"};
 static const char *const sfx_names[DASH_SFX_COUNT] = {"none", "tick", "catch", "bonus", "miss", "win"};
 static const char *music_arg, *sign_arg; /* --music "title - artist", --sign dnd | custom:<text> */
+static const char *cover_arg;            /* --cover demo | file.rgb565 */
 
 static void sim_sfx(dash_sfx_t sfx)
 {
@@ -656,6 +660,27 @@ static void apply_music(const char *text, int64_t now)
     }
 }
 
+/* The cover of the current song: the labelled demo, or a file the Mac script saved. */
+static void apply_cover(const char *arg)
+{
+    if (!arg) return;
+    if (!strcmp(arg, "demo")) {
+        dash_ui_debug_cover(true);
+        return;
+    }
+    FILE *f = fopen(arg, "rb");
+    uint16_t *px = malloc(DASH_COVER_BYTES);
+    size_t n = f && px ? fread(px, 1, DASH_COVER_BYTES, f) : 0;
+    if (f) fclose(f);
+    if (n != DASH_COVER_BYTES) {
+        fprintf(stderr, "--cover: expected %d bytes of RGB565 in %s\n", DASH_COVER_BYTES, arg);
+        free(px);
+        return;
+    }
+    if (!state.music.cover[0]) snprintf(state.music.cover, sizeof(state.music.cover), "%s", "0000000000000000");
+    dash_ui_set_cover(state.music.cover, px, free);
+}
+
 static void select_initial_view(int page, dash_tool_t tool)
 {
     dash_ui_set_sfx_cb(sim_sfx);
@@ -663,6 +688,7 @@ static void select_initial_view(int page, dash_tool_t tool)
     dash_ui_set_sit_status(&fixture_sit);
     dash_ui_set_wifi_status(&sim_wifi);
     apply_music(music_arg, fixture_now ? fixture_now : (int64_t)time(NULL));
+    apply_cover(cover_arg);
     if (tool != DASH_TOOL_NONE) dash_ui_open_tool(tool);
     else dash_ui_set_page(page, false);
     if (sign_arg) {
@@ -931,6 +957,12 @@ static void key_cb(lv_event_t *e)
         dash_ui_update(&state, sim_now());
         return;
     }
+    case 'G': { /* labelled demo cover on/off */
+        static bool demo_cover;
+        demo_cover = !demo_cover;
+        dash_ui_debug_cover(demo_cover);
+        return;
+    }
     case 'z': /* cycle the status sign */
         dash_ui_sign_set((dash_sign_mode_t)((dash_ui_get_sign() + 1) % DASH_SIGN_CUSTOM), NULL);
         return;
@@ -1180,6 +1212,8 @@ int main(int argc, char **argv)
             iphone = v, ++i;
         } else if (!strcmp(a, "--music") && v) {
             music_arg = v, ++i;
+        } else if (!strcmp(a, "--cover") && v) {
+            cover_arg = v, ++i;
         } else if (!strcmp(a, "--sign") && v) {
             sign_arg = v, ++i;
         } else if (!strcmp(a, "--scale") && v) {

@@ -256,7 +256,7 @@ static void play_sfx(dash_sfx_t sfx)
     if (!night) app_ext_play_sfx((int)sfx);
 }
 
-/* SIGN / WHEEL from the serial port */
+/* SIGN / WHEEL / COVER from the serial port */
 static void apply_ui_request(const char *line)
 {
     static const char *const modes[] = {"off", "dnd", "onair", "brb", "sleep"};
@@ -269,6 +269,8 @@ static void apply_ui_request(const char *line)
     } else if (!strncmp(line, "WHEEL ", 6)) {
         int n = dash_ui_wheel_set_custom(line + 6);
         printf("dash: wheel options=%d\n", n);
+    } else if (!strcmp(line, "COVER demo") || !strcmp(line, "COVER off")) {
+        dash_ui_debug_cover(line[6] == 'd');
     }
 }
 
@@ -422,6 +424,11 @@ void ui_task(void *arg)
         if (app_take_ui_request(ui_req, sizeof(ui_req))) {
             apply_ui_request(ui_req);
             next_update = 0; /* the LED follows a new sign at once */
+        }
+        char cover_id[DASH_COVER_ID_LEN + 1];
+        uint16_t *cover_px;
+        if (app_cover_take(cover_id, &cover_px)) {
+            dash_ui_set_cover(cover_id, cover_px, heap_caps_free); /* the UI owns it now */
         }
         int knob_ev, knob_steps;
         uint32_t knob_at;

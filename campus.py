@@ -530,7 +530,7 @@ def main():
     parser.add_argument("action", choices=("flash", "setup", "status", "scan", "retry", "clear",
                                            "dash", "token", "bemfa", "lang", "demo", "muse",
                                            "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit",
-                                           "music", "sign", "wheel",
+                                           "music", "cover", "sign", "wheel",
                                            "ext-flash", "ext-setup", "ext-ap", "ext-status", "ext-pair",
                                            "ext-campus", "ext-hotspot", "ext-resume", "ext-tone",
                                            "ext-song", "ext-sfx"))
@@ -622,6 +622,11 @@ def main():
                     raise ValueError("歌名太长：巴法云单条消息最多 256 字节。")
                 replies = device.request("MUSIC " + (payload if payload == "off" else data.hex()))
                 return 0 if any(r.startswith("music injected=1") for r in replies) else 1
+            if args.action == "cover":
+                value = (args.value or "").strip()
+                if value not in ("demo", "off"):
+                    raise ValueError("用法：cover demo|off（带 DEMO 标记的演示封面）")
+                return 0 if any(r.startswith("cover ") for r in device.request("COVER " + value)) else 1
             if args.action == "sign":
                 mode, _, text = (args.value or "").strip().partition(" ")
                 if mode == "custom":

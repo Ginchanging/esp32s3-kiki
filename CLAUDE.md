@@ -33,7 +33,7 @@ Everything goes through `./esp.sh`. ESP-IDF v6.1 must be at `~/esp/esp-idf-v6.1`
 ./esp.sh wifips on|off          # Wi-Fi modem-sleep; default off because its current pulses flicker the 3V3 backlight
 ./esp.sh sit [status|on|off|range 120|demo]   # LD2402 desk presence and Kiki's stretch reminder
 ./esp.sh cat diary [week]       # write Kiki's diary / weekly report now
-./esp.sh sign dnd|onair|brb|sleep|off|custom "文字" · wheel "a,b,c"|reset · music "歌名" "歌手"|off · ext sfx 1..5
+./esp.sh sign dnd|onair|brb|sleep|off|custom "文字" · wheel "a,b,c"|reset · music "歌名" "歌手"|off · cover demo|off · ext sfx 1..5
 BEMFA_UID=... python3 scripts/now_playing.py [--once] [--dry-run] [--no-cover] [--save-cover c.rgb565]   # Mac Now Playing -> Bemfa kikimusic (+ covers via the hub)
 
 ./esp.sh sim [fixtures/x.json]  # simulator window (keys listed at top of sim/main.c)
@@ -41,7 +41,7 @@ BEMFA_UID=... python3 scripts/now_playing.py [--once] [--dry-run] [--no-cover] [
 ./esp.sh shots                  # all simulator screenshots + shots/sheet_*.png contact sheets
 ./build-sim/dash_sim --shot out.bmp --fixture fixtures/1_ok.json --page 2 --lang en \
     [--act N] [--react N] [--agent done] [--night] [--muse "…"] [--ms 300] [--tool arcade|sign|music] \
-    [--music "歌名 - 歌手"|JSON] [--sign dnd|onair|brb|sleep|custom:<text>] \
+    [--music "歌名 - 歌手"|JSON] [--cover demo|c.rgb565] [--sign dnd|onair|brb|sleep|custom:<text>] \
     [--diary day|week] [--knob click|long|turn:N|hold:N] [--swipe "x0,y0,x1,y1;tap:x,y,n"]   # one screenshot (BMP; `sips -s format png` it)
 cmake -S sim -B build-sim -G Ninja && cmake --build build-sim                # first sim build
 
@@ -71,7 +71,7 @@ Flight tests: `python3 -m unittest discover -s server -p 'test_*.py'` and `ctest
 |---|---|---|
 | campus | `components/campus_net` (derived from the original `campus.c`) | PEAP connect, backoff retry, SNTP, the `@sysu` USB-serial command protocol. Extra commands go through the `on_command` hook into `main/app_cmd.c` |
 | ui | `app_ui.c` + `app_lcd.c` | The **only** task that touches LVGL and the panel. ILI9341 over SPI2 (40 MHz DMA, byte-swapped in place; the DMA-done ISR only gives a semaphore that `flush_wait_cb` takes), FT6336 polled over I2C, LEDC backlight on GPIO7. Also mirror streaming (`@F` RLE+base64 lines over USB) and a touch queue fed by `TOUCH`. Falls back to headless if SPI init fails |
-| fetch | `app_fetch.c` | Every 30 s, HTTPS GET of the hub's `/api/device/status`, with the hub cert pinned (`main/certs/hub.pem`). Also sends Mi Home taps (`app_request_mi`) as `POST /api/device/mi` |
+| fetch | `app_fetch.c` | Every 30 s, HTTPS GET of the hub's `/api/device/status`, with the hub cert pinned (`main/certs/hub.pem`). Also sends Mi Home taps (`app_request_mi`) as `POST /api/device/mi`, and downloads the Now Playing cover the song names (`fetch_cover`) |
 | muse | `app_muse.c` | Bemfa MQTT over TLS 9503. Topics `musealert` (Muse), `iPhone` (plain-text phone notifications), and `agentalert` (AI-agent pushes from github.com/Ginchanging/agent-bemfa-notify), plus `kikimusic` (Now Playing, state only). Per-topic replay dedupe, because Bemfa resends the last message on subscribe |
 | led | `app_led.c` | Onboard WS2812 via RMT + common-cathode KY-016 (R/G/B = GPIO4/5/6) via LEDC timer 1, channels 1/2/3; backlight keeps timer/channel 0. Rules are shared: `dash_led_pattern()` / `dash_led_color_ex()` in dash_model |
 | knob | `app_knob.c` | EC11 on GPIO 1/2/42: PCNT quadrature + polled button → `app_knob_push()` queue (the `KNOB` command feeds the same queue) → UI task → `dash_ui_knob()` |
@@ -149,6 +149,8 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 - The Tools, Arcade and Status menus share a knob selection border that clears after 10 seconds, on page or view changes, and on language rebuilds. Each menu keeps its selection for the next knob click.
 - Now Playing: Bemfa topic `kikimusic` -> `app_music_arrived()` -> `st->music` only (never mailbox, `muse_seq`, LED or NVS). Replay protection is in RAM: within 3 s of (re)subscribing only JSON with a `ts` under 10 minutes old is accepted. Kiki's `listening` layer sits between pomodoro and the routine; the room bubble opens the music tool. Titles are not logged. zh16 holds all of GB2312 (both hanzi levels, symbols, kana) for song titles.
 - The listening look uses the approved B headphone sway from `scripts/cat_art.py`. It cycles left, centre, right, centre at 420 ms per frame.
+- Covers (`dash_cover.h`): Bemfa's 256 bytes only carry an id. `now_playing.py` gets the artwork (media-control `artworkData`, Apple Music AppleScript `raw data`, Spotify `artwork url`), converts it with `sips` to 200x200 RGB565 LE (Bayer-dithered), uploads it as `POST /api/music/cover` (pinned cert, `music_token`) and pushes `"c"` = the first 16 hex digits of its SHA-256. The hub's `CoverStore` keeps 24 covers in memory for 24 h (titles never reach it), so the script re-uploads hourly. The fetch task downloads `/api/device/music/cover/<id>` into PSRAM, checks the hash (PSA), and hands the buffer to the UI task via `app_cover_publish/take` -> `dash_ui_set_cover()` (ownership moves; pixels never live in `dash_state_t`). The UI keeps the last cover, so the same album is not fetched again; failures back off to 5 minutes. `music_token` is an optional hub credential (empty file = covers refused). `COVER demo` / sim `--cover demo` / `G` show a cover labelled DEMO; the repo holds no real album art.
+- The music stage shows the cover as a sleeve with the record peeking out (user's choice) and a corner-bracket hint. A tap on the stage, or a knob click while a song shows, opens a full-screen player on `ui.scr` (like the sign, so popups stay above): the 200x200 cover on a gradient from `dash_cover_tint()`, or a CELL=4 vinyl that spins only while playing, plus title (scrolling when long), artist, progress and `-remaining`. Any tap or swipe (gesture bubbling off, so it never pages) or a knob click closes it; so do stopping, leaving Tools, OTA and language rebuilds. The stage timer stops while it is open.
 
 **Extension board (副板, `ext/`).** A second ESP32-S3 logs into campus Wi-Fi and serves the `Kiki-Ext-xxxx` hotspot (NAPT), SHT30, LD2402 and a speaker. The main board reaches it at 192.168.77.1 (`components/kiki_peripherals/include/kiki_ext_protocol.h`).
 - Its console is on UART0. The native USB port (MAC 8c:45:98:8a:c2:0c) can flash but answers no `@sysu` commands.

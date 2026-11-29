@@ -1,12 +1,15 @@
 /* Now Playing pushed over the Bemfa topic "kikimusic" (never the mailbox).
  * Payloads are compact JSON from scripts/now_playing.py:
- *   {"v":1,"p":1,"t":"title","a":"artist","s":"mac","d":269,"e":42,"ts":1764300000}
+ *   {"v":1,"p":1,"t":"title","a":"artist","s":"mac","d":269,"e":42,"ts":1764300000,"c":"0123456789abcdef"}
+ * where the optional "c" names a cover the script uploaded to the hub (see dash_cover.h)
  * or plain text from an iPhone Shortcut: "title - artist", or "stop"/"off"/"" to stop. */
 #pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include "dash_cover.h"
 
 #define DASH_MUSIC_TITLE 64
 #define DASH_MUSIC_ARTIST 48
@@ -33,6 +36,7 @@ typedef struct {
     uint16_t duration_s;            /* 0 = unknown */
     uint16_t elapsed_s;             /* playback position at updated_at */
     int64_t updated_at;             /* UTC s; 0 = never */
+    char cover[DASH_COVER_ID_LEN + 1]; /* hub cover id, "" = none (the vinyl is shown) */
 } dash_music_t;
 
 /* Parses one push received at now. *sent_ts gets the payload's "ts" (0 if none).

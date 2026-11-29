@@ -141,6 +141,10 @@ void dash_ui_arcade_restore(uint32_t fish_best, bool muted);
  * NULL or "" removes it. Returns the number of options kept (0 = removed/invalid). */
 int dash_ui_wheel_set_custom(const char *csv);
 
+/* Now Playing cover from the hub: a DASH_COVER_W x DASH_COVER_H RGB565 buffer (dash_cover.h)
+ * whose ownership moves to the UI; release frees the previous one. NULL clears. */
+void dash_ui_set_cover(const char *id, uint16_t *px, void (*release)(void *ptr));
+
 /* Local desk break. Wait for ready before consuming the firmware's pending reminder. */
 bool dash_ui_sit_ready(void);
 void dash_ui_show_sit(bool demo);
@@ -153,6 +157,8 @@ void dash_ui_debug_react(int reaction); /* dash_cat_react_t */
 bool dash_ui_debug_look(const char *name);
 void dash_ui_debug_time_offset(int64_t seconds); /* shift the routine clock */
 void dash_ui_debug_flyover(void); /* explicitly labelled demo, no live event or LED side effects */
+/* A cover labelled DEMO for whatever is playing (replaces the cached hub cover); false removes it. */
+void dash_ui_debug_cover(bool on);
 
 #ifdef __cplusplus
 }

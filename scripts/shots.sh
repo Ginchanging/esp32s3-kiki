@@ -2,7 +2,7 @@
 # Render simulator screenshots into shots/ plus contact sheets (shots/sheet_*.png):
 #   sheet_pages_zh / _en   the 7 outer pages
 #   sheet_tools           the tools in both languages
-#   sheet_fun             status signs, Now Playing and the knob arcade
+#   sheet_fun             status signs, Now Playing (covers, full screen) and the knob arcade
 #   sheet_routine          Kiki through the day (every activity)
 #   sheet_reactions        CI pass / fail / start, server down / up, Muse, touch, morning
 #   sheet_moods            worried / nervous / confused, night, offline, boot
@@ -48,6 +48,15 @@ shot "fun_sign_custom" --fixture "$FX/1_ok.json" --sign "custom:午饭去啦，�
 shot "fun_music_room" --fixture "$FX/1_ok.json" --music "夜曲 - 周杰伦" --ms 300
 shot "fun_music_idle" --fixture "$FX/1_ok.json" --tool music
 shot "fun_music_paused_en" --fixture "$FX/1_ok.json" --tool music --lang en \
+  --music '{"v":1,"p":0,"t":"Lemon","a":"米津玄师","s":"mac","d":256,"e":101}'
+SONG='{"v":1,"p":1,"t":"晴天","a":"周杰伦","s":"mac","d":269,"e":42}'
+STAGE="tap:120,110,1"  # the stage opens the full-screen player
+shot "fun_music_cover" --fixture "$FX/1_ok.json" --tool music --music "$SONG" --cover demo --ms 300
+shot "fun_music_full_cover" --fixture "$FX/1_ok.json" --tool music --music "$SONG" --cover demo --swipe "$STAGE"
+shot "fun_music_full_cover_en" --fixture "$FX/1_ok.json" --tool music --lang en --cover demo --swipe "$STAGE" \
+  --music '{"v":1,"p":0,"t":"Fly Me To The Moon","a":"CLAIRE","s":"mac","d":204,"e":175}'
+shot "fun_music_full_vinyl" --fixture "$FX/1_ok.json" --tool music --music "$SONG" --swipe "$STAGE" --ms 300
+shot "fun_music_full_vinyl_paused_en" --fixture "$FX/1_ok.json" --tool music --lang en --swipe "$STAGE" \
   --music '{"v":1,"p":0,"t":"Lemon","a":"米津玄师","s":"mac","d":256,"e":101}'
 shot "fun_fish_ready" --fixture "$FX/1_ok.json" --tool arcade --knob 'click;wait:500'
 shot "fun_fish_play" --fixture "$FX/1_ok.json" --tool arcade --knob 'click;wait:500;click;wait:3500;turn:4;wait:800'

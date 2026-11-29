@@ -28,8 +28,18 @@ int main(void)
     assert(!dash_music_active(&m, NOW - 10 + 227 + 31, NULL));
     assert(!dash_music_showable(&m, NOW + 400));
 
+    assert(!m.cover[0]); /* no "c": the vinyl */
+    /* A cover id is exactly 16 lowercase hex digits; anything else is ignored. */
+    assert(parse("{\"p\":1,\"t\":\"A\",\"c\":\"0123456789abcdef\"}", &m, &ts) && !strcmp(m.cover, "0123456789abcdef"));
+    assert(parse("{\"p\":1,\"t\":\"A\",\"c\":\"0123456789ABCDEF\"}", &m, &ts) && m.playing && !m.cover[0]);
+    assert(parse("{\"p\":1,\"t\":\"A\",\"c\":\"0123456789abcde\"}", &m, &ts) && !m.cover[0]);
+    assert(parse("{\"p\":1,\"t\":\"A\",\"c\":\"0123456789abcdef0\"}", &m, &ts) && !m.cover[0]);
+    assert(parse("{\"p\":1,\"t\":\"A\",\"c\":12}", &m, &ts) && !m.cover[0]);
+    assert(parse("A - B", &m, &ts) && !m.cover[0]);
+
     /* A sender clock far off is ignored for timing; arrival time is used. */
     assert(parse("{\"p\":1,\"t\":\"A\",\"ts\":1700000000}", &m, &ts) && m.updated_at == NOW && ts == 1700000000);
+    assert(m.duration_s == 0 && m.elapsed_s == 0);
     /* Pause keeps the title for the music page, but Kiki stops listening. */
     assert(parse("{\"v\":1,\"p\":0,\"t\":\"晴天\",\"a\":\"周杰伦\",\"s\":\"mac\",\"ts\":1764300000}", &m, &ts));
     assert(!m.playing && !dash_music_active(&m, NOW, NULL) && dash_music_showable(&m, NOW + 60));

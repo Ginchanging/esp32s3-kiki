@@ -15,11 +15,23 @@ void dash_ui_set_pixel_alloc(void *(*alloc)(size_t bytes), void (*release)(void 
     pixel_free = both ? release : NULL;
 }
 
+void *dash_pix_alloc(size_t bytes)
+{
+    return pixel_alloc ? pixel_alloc(bytes) : lv_malloc(bytes);
+}
+
+void dash_pix_free(void *ptr)
+{
+    if (!ptr) return;
+    if (pixel_free) pixel_free(ptr);
+    else lv_free(ptr);
+}
+
 bool dash_pix_create(dash_pix_t *p, lv_obj_t *parent, int w, int h)
 {
     memset(p, 0, sizeof(*p));
     size_t bytes = (size_t)w * h * 4;
-    p->px = pixel_alloc ? pixel_alloc(bytes) : lv_malloc(bytes);
+    p->px = dash_pix_alloc(bytes);
     if (!p->px) {
         return false;
     }
@@ -40,10 +52,7 @@ bool dash_pix_create(dash_pix_t *p, lv_obj_t *parent, int w, int h)
 
 void dash_pix_destroy(dash_pix_t *p)
 {
-    if (p->px) {
-        if (pixel_free) pixel_free(p->px);
-        else lv_free(p->px);
-    }
+    dash_pix_free(p->px);
     memset(p, 0, sizeof(*p));
 }
 

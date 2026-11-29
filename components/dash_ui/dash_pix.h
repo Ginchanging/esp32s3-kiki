@@ -3,6 +3,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "lvgl.h"
@@ -18,6 +19,9 @@ typedef struct {
  * (PSRAM on the board, whatever its size) or lv_malloc. */
 bool dash_pix_create(dash_pix_t *p, lv_obj_t *parent, int w, int h);
 void dash_pix_destroy(dash_pix_t *p);
+/* Raw buffers from the same allocator (PSRAM on the board). */
+void *dash_pix_alloc(size_t bytes);
+void dash_pix_free(void *ptr);
 void dash_pix_clear(dash_pix_t *p, uint32_t argb);
 /* Call after drawing so LVGL redraws the image. */
 void dash_pix_commit(dash_pix_t *p);

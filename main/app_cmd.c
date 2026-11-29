@@ -22,6 +22,7 @@
  *   WIFIPS on|off         Wi-Fi modem-sleep (NVS dash/wifi_ps; off = steadier 3V3 for the screen)
  *   SIT [status|on|off|range <cm>|demo]   desk-presence radar and reminder
  *   MUSIC <hex>|off       inject a Now Playing payload (JSON or "title - artist", UTF-8)
+ *   COVER demo|off        labelled demo cover for the song shown (checks colours on the panel)
  *   SIGN off|dnd|onair|brb|sleep | custom <hex>   full-screen status sign (custom text: NVS dash/sign_text)
  *   WHEEL <hex>|reset     custom decision-wheel options, comma-separated UTF-8 (NVS dash/wheel)
  */
@@ -222,6 +223,11 @@ bool app_cmd_handle(char *line)
         int n = !strcmp(line + 6, "off") ? snprintf(text, sizeof(text), "off") : unhex(line + 6, text, sizeof(text));
         bool ok = n > 0 && app_music_arrived(text, (size_t)n, time(NULL), false);
         printf(P "music %s\n", ok ? "injected=1" : "error=invalid_input");
+        return true;
+    }
+    if (!strcmp(line, "COVER demo") || !strcmp(line, "COVER off")) {
+        app_ui_request(line);
+        printf(P "cover %s\n", line + 6);
         return true;
     }
     if (!strncmp(line, "SIGN ", 5)) {

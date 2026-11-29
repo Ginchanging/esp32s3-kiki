@@ -36,7 +36,8 @@ static bool word(const char *s, size_t len, const char *w)
 
 static uint16_t clamp_s(double v)
 {
-    return v <= 0 ? 0 : v >= 65535 ? 65535 : (uint16_t)v;
+    if (!(v > 0)) return 0; /* cJSON returns NaN for an omitted number. */
+    return v >= UINT16_MAX ? UINT16_MAX : (uint16_t)v;
 }
 
 static bool parse_json(const char *payload, size_t len, int64_t now, dash_music_t *out, int64_t *sent_ts)
@@ -51,11 +52,15 @@ static bool parse_json(const char *payload, size_t len, int64_t now, dash_music_
     const cJSON *a = cJSON_GetObjectItemCaseSensitive(root, "a");
     const cJSON *s = cJSON_GetObjectItemCaseSensitive(root, "s");
     const cJSON *ts = cJSON_GetObjectItemCaseSensitive(root, "ts");
+    const cJSON *c = cJSON_GetObjectItemCaseSensitive(root, "c");
     bool ok = cJSON_IsNumber(p) || cJSON_IsBool(p);
     if (ok) {
         memset(out, 0, sizeof(*out));
         if (cJSON_IsString(t)) copy_utf8(out->title, sizeof(out->title), t->valuestring, strlen(t->valuestring));
         if (cJSON_IsString(a)) copy_utf8(out->artist, sizeof(out->artist), a->valuestring, strlen(a->valuestring));
+        if (cJSON_IsString(c) && dash_cover_id_valid(c->valuestring, strlen(c->valuestring))) {
+            memcpy(out->cover, c->valuestring, DASH_COVER_ID_LEN + 1);
+        }
         out->playing = (cJSON_IsBool(p) ? cJSON_IsTrue(p) : p->valuedouble != 0) && out->title[0];
         const char *src = cJSON_IsString(s) ? s->valuestring : "";
         out->src = !strcmp(src, "mac") ? DASH_MUSIC_SRC_MAC

@@ -102,6 +102,29 @@ def main():
         paused = '{"v":1,"p":0,"t":"晴天","a":"周杰伦","s":"mac","d":269,"e":42}'
         assert frame("--tool", "music", "--music", paused) != frame("--tool", "music", "--music", song)
 
+        # Full screen: a tap on the stage (or a knob click) opens it over the whole screen, any tap
+        # or a second click closes it, a swipe never turns the page. Paused songs keep frames still.
+        music = ("--tool", "music", "--music", paused)
+        stage = "tap:120,110,1"
+        normal, full = frame(*music), frame(*music, "--swipe", stage)
+        assert full != normal and pixel(full, 4, 4) != pixel(normal, 4, 4)  # the top bar is covered
+        assert frame(*music, "--swipe", stage + ";tap:120,300,1") == normal
+        assert frame(*music, "--knob", "click;wait:600") == full
+        assert frame(*music, "--knob", "click;wait:600;click;wait:600") == normal
+        _, out = run(*music, "--swipe", stage + ";200,160,30,160")
+        assert "page 3 -> 3  tool music -> music" in out.splitlines()[-2], out
+        assert frame(*music, "--swipe", stage + ";200,160,30,160") == normal
+        assert frame("--tool", "music", "--swipe", stage) == frame("--tool", "music")  # nothing playing
+        _, out = run(*music, "--knob", "click;wait:600", "--swipe", BACK)
+        assert "tool music -> music" in out, out  # the back button is covered too
+        # With a cover: the sleeve on the stage, the cover full screen, the vinyl without one.
+        covered = frame(*music, "--cover", "demo")
+        assert covered != normal
+        full_cover = frame(*music, "--cover", "demo", "--swipe", stage)
+        assert full_cover not in (full, covered)
+        assert frame(*music, "--cover", "demo", "--swipe", stage + ";tap:120,300,1") == covered
+        assert frame(*music, "--cover", "demo", "--lang", "en", "--swipe", stage) != full_cover
+
         # Arcade: the wheel clicks past its pegs and settles; the fish game ends by itself.
         _, out = run("--tool", "arcade", "--knob", WHEEL + ";turn:8;wait:6000")
         assert out.count("[sim] sfx=tick") >= 6 and "[sim] sfx=win" in out, out

@@ -21,6 +21,7 @@
 #   ./esp.sh wifips on|off         Wi-Fi power save (default off: steadier 3V3, no backlight flicker)
 #   ./esp.sh sit [status|on|off|range 120|demo]  LD2402 seat detection and Kiki's stretch reminder
 #   ./esp.sh music "晴天" "周杰伦" | off   test Now Playing locally (real pushes: scripts/now_playing.py)
+#   ./esp.sh cover demo|off        labelled demo cover on the song shown (checks panel colours)
 #   ./esp.sh sign dnd|onair|brb|sleep|off | custom "文字"   full-screen status sign
 #   ./esp.sh wheel "猪脚饭,麻辣烫,拉面" | reset   the decision wheel's custom options
 #   ./esp.sh mirror                live window of the REAL board (frames over USB, click = touch)
@@ -68,6 +69,7 @@ case "$action" in
   lcd) campus lcd "$*" ;;
   sit) campus sit "$*" ;;
   music) if [ $# -ge 2 ]; then campus music "$1 - $2"; else campus music "${1:-off}"; fi ;;
+  cover) campus cover "${1:-}" ;;
   sign) campus sign "$*" ;;
   wheel) campus wheel "$*" ;;
   muse-send) python3 scripts/muse_send.py "$@" ;;

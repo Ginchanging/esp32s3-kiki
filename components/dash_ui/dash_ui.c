@@ -3258,6 +3258,7 @@ static void knob_click(void)
         else if (ui.tool == DASH_TOOL_POMODORO) dash_ui_pomo_toggle();
         else if (ui.tool == DASH_TOOL_ARCADE) dash_arcade_ui_click();
         else if (ui.tool == DASH_TOOL_SIGN) dash_sign_ui_click();
+        else if (ui.tool == DASH_TOOL_MUSIC && dash_music_ui_click()) return; /* full screen in / out */
         else select_tool(DASH_TOOL_NONE);
         return;
     }
@@ -3486,6 +3487,16 @@ void dash_ui_debug_time_offset(int64_t seconds)
 void dash_ui_debug_flyover(void)
 {
     dash_flight_ui_debug();
+}
+
+void dash_ui_set_cover(const char *id, uint16_t *px, void (*release)(void *ptr))
+{
+    dash_music_ui_set_cover(id, px, release, false);
+}
+
+void dash_ui_debug_cover(bool on)
+{
+    dash_music_ui_demo_cover(on);
 }
 
 bool dash_ui_alert_active(void)
