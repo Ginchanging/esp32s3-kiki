@@ -28,6 +28,8 @@
  *   VOL <0..100>|mute|unmute   speaker volume on the extension, as in the control center
  *                         (NVS dash/sfx_vol, dash/sfx_mute; a short tick plays the new level)
  *   CC open|close         the control center (brightness, volume), e.g. for mirror screenshots
+ *   FOCUS off|quiet|sleep focus: quiet = no popups or flashes; sleep = screen off too (NVS dash/focus)
+ *   SLEEP HH:MM-HH:MM|off the daily automatic sleep window (default 02:00-06:00)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -272,6 +274,28 @@ bool app_cmd_handle(char *line)
         printf(P "vol request=%s\n", v);
         return true;
     }
+    if (!strncmp(line, "FOCUS ", 6)) {
+        const char *v = line + 6;
+        if (strcmp(v, "off") && strcmp(v, "quiet") && strcmp(v, "sleep")) {
+            printf(P "focus error=invalid_input\n");
+            return true;
+        }
+        app_ui_request(line);
+        printf(P "focus request=%s\n", v);
+        return true;
+    }
+    if (!strncmp(line, "SLEEP ", 6)) {
+        int h0, m0, h1, m1;
+        bool off = !strcmp(line + 6, "off");
+        if (!off && (sscanf(line + 6, "%d:%d-%d:%d", &h0, &m0, &h1, &m1) != 4 || h0 < 0 || h0 > 23 || h1 < 0 ||
+                     h1 > 23 || m0 < 0 || m0 > 59 || m1 < 0 || m1 > 59)) {
+            printf(P "sleep error=invalid_input\n");
+            return true;
+        }
+        app_ui_request(line);
+        printf(P "sleep window=%s\n", line + 6);
+        return true;
+    }
     if (!strcmp(line, "CC open") || !strcmp(line, "CC close")) {
         app_ui_request(line);
         printf(P "cc %s\n", line + 3);
@@ -441,6 +465,12 @@ bool app_cmd_handle(char *line)
                (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                (long long)(esp_timer_get_time() / 1000000));
+        int focus_mode, sleep_from, sleep_to;
+        bool screen_off;
+        app_unlock(false); /* app_focus_status takes the lock itself */
+        app_focus_status(&focus_mode, &sleep_from, &sleep_to, &screen_off);
+        printf(P "focus mode=%d from=%d to=%d screen_off=%d\n", focus_mode, sleep_from, sleep_to, screen_off);
+        st = app_lock();
         printf(P "flights configured=%d ok=%d status=%d count=%d failures=%d age=%lld\n",
                st->flights.configured, st->flights.ok, (int)dash_flights_status(&st->flights, now),
                st->flights.count, st->flights.fetch_failures,

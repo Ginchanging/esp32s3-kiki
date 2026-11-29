@@ -525,13 +525,19 @@ dash_led_pattern_t dash_led_pattern(const dash_state_t *st, const dash_led_timer
     if (st->night) {
         return DASH_LED_OFF; /* dorm at night: never light up */
     }
-    if (now_ms < t->muse_until_ms) {
+    /* Quiet and sleep (control center) hold back notification flashes, except an AI agent
+     * that needs you or failed; sleep keeps the LED dark otherwise. */
+    bool focus = st->focus == DASH_FOCUS_QUIET || st->focus == DASH_FOCUS_SLEEP;
+    if (!focus && now_ms < t->muse_until_ms) {
         return DASH_LED_MUSE_FLASH;
     }
-    if (now_ms < t->agent_until_ms) {
+    if (now_ms < t->agent_until_ms && (!focus || dash_focus_breaks_through(t->agent_src, t->agent_kind))) {
         return t->agent_kind == DASH_MSG_ERROR       ? DASH_LED_AGENT_ERROR
                : t->agent_kind == DASH_MSG_ATTENTION ? DASH_LED_AGENT_ATTN
                                                      : DASH_LED_AGENT_DONE;
+    }
+    if (st->focus == DASH_FOCUS_SLEEP) {
+        return DASH_LED_OFF;
     }
     /* A status sign is a deliberate choice: it outranks dashboard health (ON AIR must not
      * turn CI red) but not the few seconds of a new notification. */
@@ -556,7 +562,7 @@ dash_led_pattern_t dash_led_pattern(const dash_state_t *st, const dash_led_timer
             return DASH_LED_YELLOW;
         }
     }
-    if (now_ms < t->success_until_ms) {
+    if (!focus && now_ms < t->success_until_ms) {
         return DASH_LED_GREEN_FLASH;
     }
     if (st->pomo_phase == DASH_POMO_FOCUS) {

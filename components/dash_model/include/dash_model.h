@@ -16,6 +16,7 @@
 #include "dash_health.h"
 #include "dash_idle.h"
 #include "dash_music.h"
+#include "dash_focus.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -245,6 +246,7 @@ typedef struct {
     uint8_t pomo_phase;   /* dash_pomo_phase_t */
     uint8_t pomo_percent; /* progress of the current phase, 0..100 */
     uint8_t sign_mode;    /* dash_sign_mode_t: the full-screen status sign */
+    uint8_t focus;        /* dash_focus_t: control center quiet (勿扰) / sleep (睡眠) */
 } dash_state_t;
 
 /* Full-screen status sign (Tools). The LED follows it below short notification flashes. */
@@ -369,6 +371,7 @@ typedef struct {
     int64_t success_until_ms; /* set to now+5000 on a new success event */
     int64_t agent_until_ms;   /* AI agent push: blink until then */
     uint8_t agent_kind;       /* dash_msg_kind_t of that push */
+    uint8_t agent_src;        /* dash_msg_src_t of that push (quiet/sleep let some through) */
 } dash_led_timers_t;
 
 dash_led_pattern_t dash_led_pattern(const dash_state_t *st, const dash_led_timers_t *t,

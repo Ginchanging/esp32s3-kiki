@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Firmware for an ESP32-S3 N16R8 desk dashboard on the SYSU campus Wi-Fi (WPA2-Enterprise PEAP), starring **Kiki**, an original pixel cat. The seven outer LVGL pages are Kiki's room, GitHub Actions, servers, Tools, mailbox, Mi Home (米家), and overhead flights. Tools is a non-scrolling 2x4 grid: pomodoro, iCloud agenda, LD2402 desk time, Apple Health, arcade, status sign, music (Now Playing) and Wi-Fi. A swipe down on the room opens an iPhone-style control center (screen brightness, extension speaker volume, global mute). The UI is bilingual (zh/en).
+Firmware for an ESP32-S3 N16R8 desk dashboard on the SYSU campus Wi-Fi (WPA2-Enterprise PEAP), starring **Kiki**, an original pixel cat. The seven outer LVGL pages are Kiki's room, GitHub Actions, servers, Tools, mailbox, Mi Home (米家), and overhead flights. Tools is a non-scrolling 2x4 grid: pomodoro, iCloud agenda, LD2402 desk time, Apple Health, arcade, status sign, music (Now Playing) and Wi-Fi. A swipe down on the room opens an iPhone-style control center (Now Playing, screen brightness, extension speaker volume, global mute, Focus: quiet / sleep / status sign). The UI is bilingual (zh/en).
 
 The 2.8" ILI9341V + FT6336G screen is wired and driven by `main/app_lcd.c`:
 - `./esp.sh mirror` still streams the same frames to a Mac window; clicks there become touches alongside the real touch panel.
@@ -35,6 +35,7 @@ Everything goes through `./esp.sh`. ESP-IDF v6.1 must be at `~/esp/esp-idf-v6.1`
 ./esp.sh cat diary [week]       # write Kiki's diary / weekly report now
 ./esp.sh sign dnd|onair|brb|sleep|off|custom "文字" · wheel "a,b,c"|reset · music "歌名" "歌手"|off · cover demo|off · ext sfx 1..5
 ./esp.sh vol 0..100|mute|unmute · cc open|close   # speaker volume (50 = original) / control center
+./esp.sh focus quiet|sleep|off · sleep 02:00-06:00|off   # 勿扰 / 睡眠 (screen off) and the daily sleep window
 python3 scripts/now_playing.py [--once] [--dry-run] [--no-cover] [--save-cover c.rgb565]   # Mac Now Playing -> Bemfa kikimusic (+ covers via the hub); UID remembered in server/secrets/bemfa_uid
 ./esp.sh music-agent install|status|log|restart|uninstall   # the same as a LaunchAgent at login (copies into ~/Library/Application Support/KikiNowPlaying; UID via a macOS dialog)
 
@@ -45,7 +46,8 @@ python3 scripts/now_playing.py [--once] [--dry-run] [--no-cover] [--save-cover c
     [--act N] [--react N] [--agent done] [--night] [--muse "…"] [--ms 300] [--tool arcade|sign|music] \
     [--music "歌名 - 歌手"|JSON] [--cover demo|c.rgb565] [--sign dnd|onair|brb|sleep|custom:<text>] \
     [--diary day|week] [--knob click|long|turn:N|hold:N] [--swipe "x0,y0,x1,y1;tap:x,y,n"] \
-    [--cc] [--volume N] [--muted] [--brightness N] [--no-speaker]   # one screenshot (BMP; `sips -s format png` it)
+    [--cc] [--volume N] [--muted] [--brightness N] [--no-speaker] \
+    [--focus quiet|sleep] [--sleep-window HH:MM-HH:MM]   # one screenshot (BMP; `sips -s format png` it)
 cmake -S sim -B build-sim -G Ninja && cmake --build build-sim                # first sim build
 
 ./scripts/gen_fonts.sh          # REQUIRED after adding any Chinese text (see Fonts)
@@ -158,9 +160,12 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 
 **Control center** (`dash_cc_ui.c`).
 - A swipe down on the room (or the top bar above it) opens a panel on `ui.scr` below the top bar, which stays visible; popups, toasts and OTA (`lv_layer_top`) stay above it. It slides inside a transparent clip frame; the closing animation owns copies of the bar descriptors and frees the pixels in `deleted_cb`, so a language rebuild mid-slide is safe.
-- Two 84x188 `dash_pix` bars (CELL 2, icons at 3x, sentinel ink recoloured per row so it reads on fill and track) and a mute card. Drags are relative (a tap never jumps); bars turn off gesture bubbling, the panel closes on a swipe up, a tap on an empty spot, a knob click, 15 s idle, page changes and OTA; `rebuild()` reopens it. The knob turns volume, HOLD_TURN brightness (no paging while open). The flyover scene waits while it is open.
+- Layout (panel coords): Now Playing card (tap = Tools > Music; titles in zh16), two 84x144 `dash_pix` bars (CELL 2, icons at 3x, sentinel ink recoloured per row so it reads on fill and track), names (the volume name turns into 「副板未连接」 without the speaker), then Focus and Mute tiles. Panel children that leave it (music, status sign, sleep) use `lv_async_call`, never deleting the panel inside its own event. Drags are relative (a tap never jumps); bars turn off gesture bubbling, the panel closes on a swipe up, a tap on an empty spot, a knob click, 15 s idle, page changes and OTA; `rebuild()` reopens it. The knob turns volume, HOLD_TURN brightness (no paging while open). The flyover scene waits while it is open.
 - Levels live in the module across rebuilds. Volume `dash/sfx_vol` (0..100, default 50) and the **global** mute `dash/sfx_mute` (the arcade's former game mute, same key; its speaker button now toggles this one, and `sfx()` checks `dash_cc_ui_audible()`). Brightness reuses `dash/lcd_bl` (min 10 in the UI) through `app_lcd_set_backlight()`; `app_ui.c` follows serial `LCD bl` changes. Callbacks report every step; `commit` persists and plays a preview tick (even at night: it is a deliberate action).
 - `dash_state_t.ext_link` (speaker line) = on the hotspot with a poll answered in the last 3 s.
+- **Focus** (`dash_focus.c` in dash_model, state kept in `dash_cc_ui.c` across `dash_ui_create`'s memset, NVS blob `dash/focus`). Named `quiet` in code because "DND" is a status sign. The Focus tile opens a list: 勿扰 (quiet), 睡眠 (sleep), 状态牌 (opens Tools > Status). Sleep starts by itself in a daily window (default 02:00-06:00, local); switching it off (or to quiet) inside the window skips the rest of that window; manual sleep ends at the next window end. Without a clock only the manual choice counts. The simulator has no window unless `--sleep-window`.
+- Quiet and sleep gate notifications centrally in `dash_ui_on_event` / `show_muse` / `show_agent` (`notice_gate`): quiet = no popup (Kiki may still react on the room), sleep = nothing. `dash_focus_breaks_through()` (Claude/Codex ATTENTION or ERROR) always shows, and lights a sleeping screen for 30 s. Flyovers wait (`dash_ui_flight_held()`, queried live by the flight timer), the desk reminder is deferred (`dash_ui_sit_ready`), the LED holds back Muse/agent/success flashes and is dark in sleep (`dash_led_pattern`, `dash_led_timers_t.agent_src`), and arcade sounds are dropped in sleep. A crescent shows in the top bar.
+- Sleep screen: a black clickable shield on `lv_layer_sys` (above popups); `dash_ui_screen_off()` makes `app_ui.c` turn the backlight off via `app_lcd_set_blank()` (brightness kept). It is dark when nobody pressed for 30 s (`lv_display_get_inactive_time`, which counts only presses), at once when chosen by hand (`sleep_force` until the next press), never during OTA. The first press or knob use only wakes it.
 - KEX1 one-way `KIKI_EXT_VOLUME + pct/5` (32..52), never answered like sounds; the main board sends it before any queued sound, repeats it every 5 s and when a new `boot_id` appears. The extension keeps it in RAM (default level 10 = original loudness) and scales every chunk in `write_chunk()` by `(pct/50)^2` with int16 clamping, so it also changes a song mid-play. Old extensions drop the command.
 
 **Extension board (副板, `ext/`).** A second ESP32-S3 logs into campus Wi-Fi and serves the `Kiki-Ext-xxxx` hotspot (NAPT), SHT30, LD2402 and a speaker. The main board reaches it at 192.168.77.1 (`components/kiki_peripherals/include/kiki_ext_protocol.h`).

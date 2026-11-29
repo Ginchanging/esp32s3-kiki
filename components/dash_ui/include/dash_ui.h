@@ -51,6 +51,8 @@ typedef void (*dash_ui_arcade_save_cb_t)(uint32_t fish_best);
 typedef void (*dash_ui_volume_cb_t)(int volume, bool muted, bool commit);
 /* Screen brightness 10..100 %: apply it live; commit = persist it. */
 typedef void (*dash_ui_brightness_cb_t)(int percent, bool commit);
+/* Focus (control center): the stored choice and sleep window changed; persist the state. */
+typedef void (*dash_ui_focus_cb_t)(const dash_focus_state_t *focus);
 
 /* Allocator for pixel-art image buffers; call before dash_ui_create(). The CPU only reads
  * them while blending, so the board keeps even small ones out of internal RAM. */
@@ -155,6 +157,19 @@ int dash_ui_get_volume(bool *muted);
 /* Opens (on the room, never over a tool or an update) or closes the panel. */
 void dash_ui_cc_show(bool open);
 bool dash_ui_cc_is_open(void);
+
+/* Focus: quiet (勿扰) holds back popups, flyovers, the desk reminder and LED flashes; sleep (睡眠)
+ * also turns the screen off (a tap or the knob lights it for 30 s; the first touch only wakes
+ * it). AI agent pushes that need you or failed still get through (sleep lights the screen).
+ * Sleep starts by itself in a daily window (default 02:00-06:00); manual sleep ends there. */
+void dash_ui_set_focus_cb(dash_ui_focus_cb_t cb);
+void dash_ui_focus_restore(const dash_focus_state_t *focus); /* NULL or invalid -> defaults */
+void dash_ui_focus_choose(dash_focus_t mode);
+dash_focus_t dash_ui_get_focus(void); /* in force now; mirror it into dash_state_t.focus */
+const dash_focus_state_t *dash_ui_get_focus_state(void);
+bool dash_ui_set_sleep_window(int from_min, int to_min); /* local minutes; equal = no window */
+/* The sleep screen is up: the app turns the backlight off. */
+bool dash_ui_screen_off(void);
 /* Comma-separated UTF-8 options (2..8, each up to 23 bytes) for the wheel's custom set;
  * NULL or "" removes it. Returns the number of options kept (0 = removed/invalid). */
 int dash_ui_wheel_set_custom(const char *csv);

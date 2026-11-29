@@ -237,6 +237,10 @@ void app_lcd_backlight_on(void);                                 /* after the fi
 /* Control center brightness: applied at once (UI task), persisted by the caller in dash/lcd_bl. */
 void app_lcd_set_backlight(int pct);
 int app_lcd_get_backlight(void);
+/* Sleep (control center): backlight off without forgetting the brightness. UI task. */
+void app_lcd_set_blank(bool blank);
+/* Focus for the DASH status line: mode in force (dash_focus_t), the sleep window, screen off. */
+void app_focus_status(int *mode, int *from_min, int *to_min, bool *screen_off);
 void app_lcd_request_reload(void);                               /* settings changed (LCD command) */
 bool app_lcd_poll(void);                                         /* applies a reload; true = redraw */
 void app_lcd_print_status(const char *prefix);

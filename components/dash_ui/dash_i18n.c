@@ -435,6 +435,17 @@ static const char *const table[S_COUNT][2] = {
     [S_CC_MUTED] = {"Muted", "已静音"},
     [S_CC_SPEAKER_ON] = {"Speaker on", "副板已连接"},
     [S_CC_SPEAKER_OFF] = {"No speaker", "副板未连接"},
+    [S_CC_FOCUS] = {"Focus", "专注模式"},
+    [S_CC_FOCUS_SHORT] = {"Focus", "专注"},
+    [S_CC_QUIET] = {"Do Not Disturb", "勿扰"},
+    [S_CC_QUIET_SHORT] = {"Quiet", "勿扰"},
+    [S_CC_QUIET_SUB] = {"No popups or flashes", "不弹窗不闪灯，屏幕照常"},
+    [S_CC_SLEEP] = {"Sleep", "睡眠"},
+    [S_CC_SLEEP_SUB_FMT] = {"Screen off, %02d:%02d-%02d:%02d", "%02d:%02d-%02d:%02d 自动关屏"},
+    [S_CC_SLEEP_SUB_MANUAL] = {"Screen off till switched off", "关屏，直到手动关闭"},
+    [S_CC_SIGN] = {"Status sign", "状态牌"},
+    [S_CC_SIGN_SUB] = {"Full-screen sign", "专注、开会、暂离、休息"},
+    [S_CC_MUSIC_IDLE] = {"No music", "没有在放歌"},
 };
 
 void dash_i18n_set(dash_lang_t lang)

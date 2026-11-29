@@ -181,6 +181,12 @@ def show_message(line):
         print(f"[AI 推送] {decode_hex(fields['text'])}", flush=True)
     elif label == "dash":
         show_dash(fields)
+    elif label == "focus" and "mode" in fields:
+        mode = {"0": "关", "1": "勿扰", "2": "睡眠"}.get(fields["mode"], fields["mode"])
+        start, end = int(fields.get("from", 0)), int(fields.get("to", 0))
+        window = "已关闭" if start == end else f"{start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d}"
+        screen = " · 屏幕已关" if fields.get("screen_off") == "1" else ""
+        print(f"  专注模式 {mode} · 自动睡眠 {window}{screen}", flush=True)
     elif label == "flights":
         status = {"0": "等待数据", "1": "实时", "2": "数据过期", "3": "连接中断", "4": "未配置"}.get(fields.get("status"), "未知")
         age = fields.get("age", "-1")
@@ -536,7 +542,7 @@ def main():
     parser.add_argument("action", choices=("flash", "setup", "status", "scan", "retry", "clear",
                                            "dash", "token", "bemfa", "lang", "demo", "muse",
                                            "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit",
-                                           "music", "cover", "sign", "wheel", "vol", "cc",
+                                           "music", "cover", "sign", "wheel", "vol", "cc", "focus", "sleep",
                                            "ext-flash", "ext-setup", "ext-ap", "ext-status", "ext-pair",
                                            "ext-campus", "ext-hotspot", "ext-resume", "ext-tone",
                                            "ext-song", "ext-sfx"))
@@ -638,6 +644,16 @@ def main():
                 if not (value in ("mute", "unmute") or (value.isdigit() and 0 <= int(value) <= 100)):
                     raise ValueError("用法：vol 0..100|mute|unmute（50 = 原来的音量）")
                 return 0 if any(r.startswith("vol request=") for r in device.request("VOL " + value)) else 1
+            if args.action == "focus":
+                value = (args.value or "").strip()
+                if value not in ("off", "quiet", "sleep"):
+                    raise ValueError("用法：focus quiet|sleep|off（quiet = 勿扰，sleep = 睡眠关屏）")
+                return 0 if any(r.startswith("focus request=") for r in device.request("FOCUS " + value)) else 1
+            if args.action == "sleep":
+                value = (args.value or "").strip()
+                if not (value == "off" or re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d-([01]?\d|2[0-3]):[0-5]\d", value)):
+                    raise ValueError("用法：sleep 02:00-06:00|off（每天自动睡眠的时间）")
+                return 0 if any(r.startswith("sleep window=") for r in device.request("SLEEP " + value)) else 1
             if args.action == "cc":
                 value = (args.value or "open").strip()
                 if value not in ("open", "close"):

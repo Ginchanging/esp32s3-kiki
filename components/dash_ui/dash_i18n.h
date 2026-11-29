@@ -169,6 +169,17 @@ typedef enum {
     S_CC_MUTED,
     S_CC_SPEAKER_ON,
     S_CC_SPEAKER_OFF,
+    S_CC_FOCUS,
+    S_CC_FOCUS_SHORT,
+    S_CC_QUIET,
+    S_CC_QUIET_SHORT,
+    S_CC_QUIET_SUB,
+    S_CC_SLEEP,
+    S_CC_SLEEP_SUB_FMT,
+    S_CC_SLEEP_SUB_MANUAL,
+    S_CC_SIGN,
+    S_CC_SIGN_SUB,
+    S_CC_MUSIC_IDLE,
     S_COUNT
 } dash_str_t;
 

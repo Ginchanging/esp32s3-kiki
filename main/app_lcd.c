@@ -46,6 +46,7 @@ static i2c_master_bus_handle_t i2c_bus;
 static i2c_master_dev_handle_t tp;
 static bool panel_ok, touch_ok, bl_ok, bl_ready;
 static uint32_t flags, mhz = LCD_DEFAULT_MHZ, bl_pct = 100;
+static bool blank; /* sleep: dark whatever bl_pct says */
 static uint8_t tp_chip;
 static int touch_errors;
 static bool touch_down;
@@ -330,7 +331,13 @@ void app_lcd_backlight_on(void)
 void app_lcd_set_backlight(int pct)
 {
     bl_pct = pct < 0 ? 0 : pct > 100 ? 100 : (uint32_t)pct;
-    if (bl_ready) backlight_set(bl_pct);
+    if (bl_ready) backlight_set(blank ? 0 : bl_pct);
+}
+
+void app_lcd_set_blank(bool on)
+{
+    blank = on;
+    if (bl_ready) backlight_set(blank ? 0 : bl_pct);
 }
 
 int app_lcd_get_backlight(void)
@@ -362,7 +369,7 @@ bool app_lcd_poll(void)
         panel_apply_flags();
     }
     if (bl_ready) {
-        backlight_set(bl_pct);
+        backlight_set(blank ? 0 : bl_pct);
     }
     touch_probe();
     printf("dash: lcd applied mhz=%u flags=0x%02x bl=%u touch=%d\n", (unsigned)mhz, (unsigned)flags,

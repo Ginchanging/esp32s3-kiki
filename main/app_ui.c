@@ -264,6 +264,29 @@ static void volume_changed(int volume, bool muted, bool commit)
     if (!muted && volume > 0) app_ext_play_sfx(DASH_SFX_TICK);
 }
 
+/* Focus (control center): quiet / sleep and the automatic sleep window (NVS blob dash/focus).
+ * The copy here feeds the DASH status line on the serial task, so it changes under the lock. */
+static dash_focus_state_t saved_focus;
+static bool focus_screen_off;
+
+static void save_focus(const dash_focus_state_t *f)
+{
+    app_lock();
+    saved_focus = *f;
+    app_unlock(false);
+    app_nvs_set_blob("dash", "focus", f, sizeof(*f));
+}
+
+void app_focus_status(int *mode, int *from_min, int *to_min, bool *screen_off)
+{
+    dash_state_t *st = app_lock();
+    *mode = st->focus;
+    *from_min = saved_focus.from_min;
+    *to_min = saved_focus.to_min;
+    *screen_off = focus_screen_off;
+    app_unlock(false);
+}
+
 static void brightness_changed(int percent, bool commit)
 {
     app_lcd_set_backlight(percent);
@@ -279,7 +302,7 @@ static void play_sfx(dash_sfx_t sfx)
     bool night;
     uint8_t phase, pct;
     dash_ui_get_status(&night, &phase, &pct);
-    if (!night) app_ext_play_sfx((int)sfx);
+    if (!night && dash_ui_get_focus() != DASH_FOCUS_SLEEP) app_ext_play_sfx((int)sfx);
 }
 
 /* SIGN / WHEEL / COVER from the serial port */
@@ -305,6 +328,16 @@ static void apply_ui_request(const char *line)
         else dash_ui_set_volume(atoi(line + 4), false);
     } else if (!strcmp(line, "CC open") || !strcmp(line, "CC close")) {
         dash_ui_cc_show(line[3] == 'o');
+    } else if (!strncmp(line, "FOCUS ", 6)) {
+        const char *v = line + 6;
+        dash_ui_focus_choose(!strcmp(v, "quiet") ? DASH_FOCUS_QUIET : !strcmp(v, "sleep") ? DASH_FOCUS_SLEEP
+                                                                                          : DASH_FOCUS_OFF);
+    } else if (!strncmp(line, "SLEEP ", 6)) {
+        int h0, m0, h1, m1;
+        if (!strcmp(line + 6, "off")) dash_ui_set_sleep_window(0, 0);
+        else if (sscanf(line + 6, "%d:%d-%d:%d", &h0, &m0, &h1, &m1) == 4) {
+            dash_ui_set_sleep_window(h0 * 60 + m0, h1 * 60 + m1);
+        }
     }
 }
 
@@ -397,6 +430,15 @@ void ui_task(void *arg)
     dash_ui_set_volume_cb(volume_changed);
     dash_ui_set_brightness_cb(brightness_changed);
     {
+        dash_focus_state_t f;
+        size_t len = sizeof(f);
+        bool ok = app_nvs_get_blob("dash", "focus", &f, &len) == ESP_OK && len == sizeof(f) && dash_focus_valid(&f);
+        if (!ok) dash_focus_init(&f); /* 02:00-06:00 automatic sleep */
+        saved_focus = f;
+        dash_ui_focus_restore(&f);
+        dash_ui_set_focus_cb(save_focus);
+    }
+    {
         static char text[DASH_WHEEL_TEXT]; /* also holds the sign text; read once at start */
         if (app_nvs_get_str("dash", "wheel", text, sizeof(text)) == ESP_OK) dash_ui_wheel_set_custom(text);
         if (app_nvs_get_str("dash", "sign_text", text, DASH_SIGN_TEXT) == ESP_OK) {
@@ -457,6 +499,11 @@ void ui_task(void *arg)
         if (app_lcd_poll()) { /* LCD settings changed: redraw with the new orientation/colours */
             lv_obj_invalidate(lv_screen_active());
             lv_obj_invalidate(lv_layer_top());
+        }
+        if (dash_ui_screen_off() != focus_screen_off) { /* sleep: backlight off, the brightness kept */
+            focus_screen_off = !focus_screen_off;
+            app_lcd_set_blank(focus_screen_off);
+            printf("dash: screen %s (sleep)\n", focus_screen_off ? "off" : "on");
         }
         if (app_lcd_get_backlight() != shown_bl) { /* LCD bl / reset over serial (already saved) */
             shown_bl = app_lcd_get_backlight();
@@ -556,6 +603,7 @@ void ui_task(void *arg)
             s2->pomo_phase = phase;
             s2->pomo_percent = pct;
             s2->sign_mode = (uint8_t)dash_ui_get_sign();
+            s2->focus = (uint8_t)dash_ui_get_focus();
             app_unlock(false);
 
             bool sit_demo;

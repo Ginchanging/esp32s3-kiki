@@ -18,6 +18,7 @@
  *   g     Now Playing on/off                      z       cycle the status sign (Tools > Status)
  *   G     labelled demo cover on/off (tap the music stage for the full-screen player)
  *   down / up  open / close the control center   ([ ] = volume, { } = brightness while open)
+ *   o     focus: off -> quiet -> sleep (screen off; a click or key lights it for 30 s)
  *   q     quit
  *   A second small window shows the virtual status LED.
  *
@@ -39,6 +40,7 @@
  *            [--knob 'turn:1;wait:150;turn:-1;wait:150;turn:1;wait:150;turn:-1']
  *              click|long|release|turn:N|hold:N|wait:MS, separated by semicolons
  *            [--cc] [--volume 0..100] [--muted] [--brightness 10..100] [--no-speaker]
+ *            [--focus quiet|sleep] [--sleep-window HH:MM-HH:MM]  (no automatic sleep without it)
  *                                     (control center, opened before --knob/--swipe run)
  *            [--swipe 'x0,y0,x1,y1;tap:x,y,n;wait:MS;muse;lang']  (fake finger; prints pages,
  *                                      tools and whether the control center is open)
@@ -98,6 +100,41 @@ static void sim_volume_cb(int volume, bool muted, bool commit)
 static void sim_brightness_cb(int percent, bool commit)
 {
     printf("[sim] brightness=%d commit=%d\n", percent, commit);
+}
+
+/* Focus. The simulator has no automatic sleep unless --sleep-window asks for one, so
+ * screenshots never depend on when they are taken. */
+static const char *const focus_names[DASH_FOCUS_COUNT] = {"off", "quiet", "sleep"};
+static int sim_focus = -1, sim_sleep_from = -1, sim_sleep_to = -1;
+
+static void sim_focus_cb(const dash_focus_state_t *f)
+{
+    printf("[sim] focus manual=%s window=%02d:%02d-%02d:%02d until=%lld skip=%lld\n",
+           focus_names[f->manual < DASH_FOCUS_COUNT ? f->manual : 0], f->from_min / 60, f->from_min % 60,
+           f->to_min / 60, f->to_min % 60, (long long)f->manual_until, (long long)f->skip_until);
+}
+
+static void sim_focus_setup(void)
+{
+    dash_focus_state_t f;
+    dash_focus_init(&f);
+    f.from_min = f.to_min = 0;
+    if (sim_sleep_from >= 0) {
+        f.from_min = (uint16_t)sim_sleep_from;
+        f.to_min = (uint16_t)sim_sleep_to;
+    }
+    dash_ui_focus_restore(&f);
+    dash_ui_set_focus_cb(sim_focus_cb);
+}
+
+static bool parse_window(const char *v)
+{
+    int h0, m0, h1, m1;
+    if (sscanf(v, "%d:%d-%d:%d", &h0, &m0, &h1, &m1) != 4 || h0 < 0 || h0 > 23 || h1 < 0 || h1 > 23 ||
+        m0 < 0 || m0 > 59 || m1 < 0 || m1 > 59) return false;
+    sim_sleep_from = h0 * 60 + m0;
+    sim_sleep_to = h1 * 60 + m1;
+    return true;
 }
 static dash_wifi_status_t sim_wifi = {
     .paired = true, .have_profile = true, .online = true,
@@ -712,6 +749,7 @@ static void select_initial_view(int page, dash_tool_t tool)
     dash_ui_set_volume_cb(sim_volume_cb);
     dash_ui_set_brightness_cb(sim_brightness_cb);
     dash_ui_levels_restore(sim_brightness, sim_volume, sim_muted);
+    sim_focus_setup();
     dash_ui_set_sit_status(&fixture_sit);
     dash_ui_set_wifi_status(&sim_wifi);
     apply_music(music_arg, fixture_now ? fixture_now : (int64_t)time(NULL));
@@ -758,6 +796,7 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
         dash_msg_push(&state, DASH_SRC_IPHONE, DASH_MSG_INFO, "", iphone, now);
     }
     dash_ui_update(&state, now);
+    if (sim_focus > 0) dash_ui_focus_choose((dash_focus_t)sim_focus); /* before any notice */
     if (act >= 0) {
         dash_ui_debug_activity(act);
     }
@@ -896,6 +935,7 @@ static void new_events_to_popups(void)
             dash_msg_push(&state, (dash_msg_src_t)m.src, (dash_msg_kind_t)m.kind, m.project, m.text, sim_now());
             led_timers.agent_until_ms = wall_ms() + 5000;
             led_timers.agent_kind = m.kind;
+            led_timers.agent_src = m.src;
             dash_ui_update(&state, sim_now());
             dash_ui_show_agent(&state.muse[0], 6000);
         } else {
@@ -954,6 +994,7 @@ static void inject_agent(dash_msg_kind_t kind)
                   texts[kind], now);
     led_timers.agent_until_ms = wall_ms() + 5000;
     led_timers.agent_kind = (uint8_t)kind;
+    led_timers.agent_src = state.muse[0].src;
     dash_ui_update(&state, now);
     dash_ui_show_agent(&state.muse[0], 6000);
 }
@@ -1000,6 +1041,9 @@ static void key_cb(lv_event_t *e)
         dash_ui_debug_cover(demo_cover);
         return;
     }
+    case 'o': /* focus: off -> quiet -> sleep */
+        dash_ui_focus_choose((dash_focus_t)((dash_ui_get_focus() + 1) % DASH_FOCUS_COUNT));
+        return;
     case 'z': /* cycle the status sign */
         dash_ui_sign_set((dash_sign_mode_t)((dash_ui_get_sign() + 1) % DASH_SIGN_CUSTOM), NULL);
         return;
@@ -1126,6 +1170,8 @@ static void tick_led(void)
 {
     int64_t ms = wall_ms();
     dash_ui_get_status(&state.night, &state.pomo_phase, &state.pomo_percent);
+    state.sign_mode = (uint8_t)dash_ui_get_sign();
+    state.focus = (uint8_t)dash_ui_get_focus();
     dash_led_pattern_t p = dash_led_pattern(&state, &led_timers, sim_now(), ms);
     uint8_t r, g, b;
     dash_led_color_ex(p, &led_timers, ms, state.pomo_percent, &r, &g, &b);
@@ -1186,6 +1232,7 @@ static int run_interactive(const char *fixture, int page, dash_tool_t tool, dash
     select_initial_view(page, tool);
     dash_ui_update(&state, sim_now());
     if (sit_demo) dash_ui_show_sit(true);
+    if (sim_focus > 0) dash_ui_focus_choose((dash_focus_t)sim_focus);
     if (sim_cc) dash_ui_cc_show(true);
 
     /* keyboard: an invisible focused object on the top layer receives LV_EVENT_KEY */
@@ -1272,6 +1319,19 @@ int main(int argc, char **argv)
             sim_muted = true;
         } else if (!strcmp(a, "--no-speaker")) {
             sim_no_speaker = true;
+        } else if (!strcmp(a, "--focus") && v) {
+            sim_focus = name_index(v, focus_names, DASH_FOCUS_COUNT);
+            if (sim_focus < 0) {
+                fprintf(stderr, "--focus expects off, quiet or sleep\n");
+                return 2;
+            }
+            ++i;
+        } else if (!strcmp(a, "--sleep-window") && v) {
+            if (!parse_window(v)) {
+                fprintf(stderr, "--sleep-window expects HH:MM-HH:MM\n");
+                return 2;
+            }
+            ++i;
         } else if (!strcmp(a, "--volume") && v) {
             sim_volume = atoi(v), ++i;
         } else if (!strcmp(a, "--brightness") && v) {

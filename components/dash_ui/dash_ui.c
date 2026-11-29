@@ -74,6 +74,12 @@ typedef struct {
 static struct {
     lv_obj_t *scr;
     lv_obj_t *top_bar, *top_time, *top_fresh, *top_mqtt, *top_wifi, *lang_btn;
+    dash_pix_t top_moon; /* focus (quiet / sleep) is on */
+    /* Sleep: a black shield on the system layer while the screen is off. */
+    lv_obj_t *sleep_shield;
+    lv_timer_t *sleep_timer;
+    uint32_t sleep_awake_until, sleep_blank_from;
+    bool sleep_force; /* chosen by hand: dark at once, until the next touch */
     lv_obj_t *tv, *tiles[DASH_UI_PAGES], *dots[DASH_UI_PAGES];
     lv_obj_t *tool_menu, *tool_back, *tool_back_hit, *tool_pane[DASH_TOOL_COUNT];
     dash_tool_t tool, tool_focus;
@@ -161,6 +167,10 @@ static void toast(const char *text);
 static void knob_rebuild(void);
 static void action_close(void);
 static void sit_close(void);
+static void popup_close(void);
+static void sleep_sync(void);
+static void sleep_tick(lv_timer_t *t);
+static void focus_changed(dash_focus_t mode, bool by_hand);
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -775,6 +785,15 @@ static void build_top(lv_obj_t *scr)
     ui.top_wifi = label(ui.top_bar, &lv_font_montserrat_14, T_GREY, DASH_UI_W - 64, 4);
     lv_label_set_text(ui.top_wifi, LV_SYMBOL_WIFI);
     ui.top_mqtt = dot(ui.top_bar, DASH_UI_W - 76, 9, 7);
+    /* A small crescent while quiet or sleep is on (also seen when sleep lights the screen). */
+    if (dash_pix_create(&ui.top_moon, ui.top_bar, 12, 12)) {
+        static const char moon[6][7] = {".###..", "###...", "##....", "##....", "###...", ".###.."};
+        static const uint32_t palette[128] = {['#'] = T_INFO};
+        lv_obj_set_pos(ui.top_moon.img, DASH_UI_W - 96, 6);
+        dash_pix_chars(&ui.top_moon, &moon[0][0], 7, 6, 6, 0, 0, 2, palette, 0);
+        dash_pix_commit(&ui.top_moon);
+        lv_obj_set_hidden(ui.top_moon.img, true);
+    }
 }
 
 static void goto_page(lv_event_t *e)
@@ -794,7 +813,7 @@ static void cc_open(bool anim)
     knob_page_leave();
     ui.wake_until = tick_now() + 30000; /* the panel is not dimmed; the room behind wakes too */
     dash_cc_ui_open(ui.scr, anim);
-    if (ui.have_last) dash_cc_ui_update(&ui.last);
+    if (ui.have_last) dash_cc_ui_update(&ui.last, ui.last_now);
 }
 
 /* The first and last tiles cannot scroll outwards, so a swipe there is not taken by the
@@ -1602,6 +1621,7 @@ static void destroy_pix(void)
     dash_flight_ui_destroy();
     dash_cat_destroy();
     dash_pix_destroy(&ui.clock);
+    dash_pix_destroy(&ui.top_moon);
     dash_pix_destroy(&ui.heat);
     dash_pix_destroy(&ui.pomo_cat);
     dash_pix_destroy(&ui.pomo_time);
@@ -1789,6 +1809,7 @@ static void update_top(const dash_state_t *st, int64_t now, dash_freshness_t fre
                                 : st->net == DASH_NET_DOWN ? T_BAD
                                                            : T_GREY);
     set_color(ui.top_mqtt, !st->mqtt_configured ? T_LINE : st->mqtt_connected ? T_GOOD : T_BAD);
+    if (ui.top_moon.img) show(ui.top_moon.img, dash_cc_ui_focus() != DASH_FOCUS_OFF);
 }
 
 static void update_home(const dash_state_t *st, int64_t now, dash_freshness_t fresh)
@@ -2646,7 +2667,9 @@ static void sit_tick(lv_timer_t *timer)
 
 bool dash_ui_sit_ready(void)
 {
-    return ui.scr && !ui.sit.timer && !dash_ui_alert_active() && !dash_flight_ui_alert_pending();
+    /* Quiet and sleep defer it: still seated afterwards, the reminder comes then. */
+    return ui.scr && !ui.sit.timer && !dash_ui_alert_active() && !dash_flight_ui_alert_pending() &&
+           dash_cc_ui_focus() == DASH_FOCUS_OFF;
 }
 
 void dash_ui_show_sit(bool demo)
@@ -2677,6 +2700,8 @@ void dash_ui_create(lv_display_t *disp, dash_lang_t lang)
 {
     sit_close();
     dash_cc_ui_close(false);
+    if (ui.sleep_shield) lv_obj_delete(ui.sleep_shield);
+    if (ui.sleep_timer) lv_timer_delete(ui.sleep_timer);
     action_close();
     knob_rebuild();
     dash_ui_lang_cb_t lcb = ui.lang_cb;
@@ -2695,6 +2720,8 @@ void dash_ui_create(lv_display_t *disp, dash_lang_t lang)
     dash_i18n_set(lang);
     build();
     lv_screen_load(ui.scr);
+    dash_cc_ui_set_focus_hook(focus_changed);
+    ui.sleep_timer = lv_timer_create(sleep_tick, 250, NULL);
     for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) {
         dash_ui_attach_indev(i); /* double-tap -> home; pointers created later call it themselves */
     }
@@ -2722,7 +2749,7 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
     if (ui.debug_night == 1) sky_now += (23 - ((sky_now + DASH_TZ_OFFSET_S)/3600)%24)*3600;
     if (ui.tool == DASH_TOOL_MUSIC) dash_music_ui_update(&ui.last.music, now);
     dash_sign_ui_tick();
-    dash_cc_ui_update(&ui.last);
+    dash_cc_ui_update(&ui.last, now);
     dash_ota_ui_update(&st->ota);
     if (dash_ota_ui_active()) {
         knob_cancel_clicks();
@@ -2737,11 +2764,116 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
         dash_flight_ui_interrupt();
     }
     /* The outdoor scene would play hidden under the control center: it waits like for a popup. */
-    dash_flight_ui_update(&ui.last.flights, now, sky_now, dash_ui_alert_active() || dash_cc_ui_is_open());
+    dash_flight_ui_update(&ui.last.flights, now, sky_now, dash_ui_alert_active() || dash_ui_flight_held());
+    sleep_sync();
+}
+
+/* ------------------------------------------------------------------ sleep and focus */
+
+#define SLEEP_AWAKE_MS 30000u
+
+static lv_display_t *ui_display(void)
+{
+    return ui.scr ? lv_obj_get_display(ui.scr) : lv_display_get_default();
+}
+
+/* Sleep keeps the screen dark, except for 30 s after a touch, the knob or a notice that
+ * gets through, and always during an update. Chosen by hand, it is dark at once. */
+static bool sleep_dark(void)
+{
+    if (dash_cc_ui_focus() != DASH_FOCUS_SLEEP || dash_ota_ui_active()) {
+        ui.sleep_force = false;
+        return false;
+    }
+    if ((int32_t)(tick_now() - ui.sleep_awake_until) < 0) return false;
+    lv_display_t *d = ui_display();
+    uint32_t idle = d ? lv_display_get_inactive_time(d) : UINT32_MAX;
+    if (ui.sleep_force) {
+        if (idle >= tick_now() - ui.sleep_blank_from) return true; /* no touch since */
+        ui.sleep_force = false;
+    }
+    return idle >= SLEEP_AWAKE_MS;
+}
+
+static void sleep_wake(uint32_t ms)
+{
+    ui.sleep_force = false;
+    ui.sleep_awake_until = tick_now() + ms;
+    lv_display_t *d = ui_display();
+    if (d) lv_display_trigger_activity(d);
+    sleep_sync();
+}
+
+/* The first touch on a dark screen only lights it; it never reaches a button below. */
+static void sleep_shield_pressed(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *indev = lv_indev_active();
+    if (indev) lv_indev_wait_release(indev);
+    sleep_wake(0);
+}
+
+static void sleep_sync(void)
+{
+    bool dark = sleep_dark();
+    if (dark && !ui.sleep_shield) {
+        lv_display_t *d = ui_display();
+        if (!d) return;
+        lv_obj_t *s = ui.sleep_shield = lv_obj_create(lv_display_get_layer_sys(d));
+        lv_obj_remove_style_all(s);
+        lv_obj_set_size(s, DASH_UI_W, DASH_UI_H);
+        lv_obj_set_style_bg_color(s, hex(0x000000), 0);
+        lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+        lv_obj_set_scrollable(s, false);
+        lv_obj_set_clickable(s, true);
+        lv_obj_add_event_cb(s, sleep_shield_pressed, LV_EVENT_PRESSED, NULL);
+        lv_obj_set_hidden(s, true);
+    }
+    if (!ui.sleep_shield || lv_obj_is_hidden(ui.sleep_shield) != dark) return;
+    if (dark) { /* nothing half-open stays behind the dark screen */
+        dash_cc_ui_close(false);
+        popup_close();
+        knob_cancel_clicks();
+    }
+    lv_obj_set_hidden(ui.sleep_shield, !dark);
+}
+
+static void sleep_tick(lv_timer_t *t)
+{
+    (void)t;
+    sleep_sync();
+}
+
+static void focus_changed(dash_focus_t mode, bool by_hand)
+{
+    if (mode == DASH_FOCUS_SLEEP && by_hand) {
+        ui.sleep_force = true;
+        ui.sleep_blank_from = tick_now();
+        ui.sleep_awake_until = 0;
+    }
+    if (ui.top_moon.img) show(ui.top_moon.img, mode != DASH_FOCUS_OFF);
+    sleep_sync();
+}
+
+/* What quiet and sleep let through. A notice that gets through lights a sleeping screen. */
+typedef enum { NOTICE_SHOW, NOTICE_SILENT, NOTICE_DROP } notice_t;
+
+static notice_t notice_gate(int src, int kind)
+{
+    dash_focus_t mode = dash_cc_ui_focus();
+    if (mode == DASH_FOCUS_OFF) return NOTICE_SHOW;
+    if (dash_focus_breaks_through(src, kind)) {
+        if (mode == DASH_FOCUS_SLEEP) sleep_wake(SLEEP_AWAKE_MS);
+        return NOTICE_SHOW;
+    }
+    /* Quiet: Kiki may still react on the room, without a popup. Sleep: nothing at all. */
+    return mode == DASH_FOCUS_QUIET ? NOTICE_SILENT : NOTICE_DROP;
 }
 
 void dash_ui_on_event(const dash_event_t *e)
 {
+    notice_t gate = notice_gate(-1, -1);
+    if (gate == NOTICE_DROP) return;
     dash_flight_ui_interrupt();
     char buf[128];
     dash_cat_react_t r = DASH_CAT_REACT_NONE;
@@ -2772,7 +2904,7 @@ void dash_ui_on_event(const dash_event_t *e)
     }
     dash_cat_react(r);
     bubble_say(buf, 8000);
-    if (ui.page != DASH_PAGE_ROOM) {
+    if (ui.page != DASH_PAGE_ROOM && gate == NOTICE_SHOW) {
         uint32_t color = e->level == DASH_EVT_ERROR ? T_BAD : e->level == DASH_EVT_SUCCESS ? T_GOOD : T_INFO;
         const char *icon = e->level == DASH_EVT_ERROR     ? LV_SYMBOL_WARNING
                            : e->level == DASH_EVT_SUCCESS ? LV_SYMBOL_OK
@@ -2789,15 +2921,19 @@ void dash_ui_show_event(const dash_event_t *e, uint32_t ms)
 
 void dash_ui_show_muse(const char *utf8, int64_t ts, uint32_t ms)
 {
+    notice_t gate = notice_gate(DASH_SRC_MUSE, DASH_MSG_INFO);
+    if (gate == NOTICE_DROP) return;
     dash_flight_ui_interrupt();
     (void)ts;
     dash_cat_react(DASH_CAT_REACT_MUSE);
     bubble_say(utf8, ms + 2000);
-    popup_open(T_ACCENT, LV_SYMBOL_ENVELOPE, dash_tr(S_MUSE_POPUP), utf8, ms);
+    if (gate == NOTICE_SHOW) popup_open(T_ACCENT, LV_SYMBOL_ENVELOPE, dash_tr(S_MUSE_POPUP), utf8, ms);
 }
 
 void dash_ui_show_agent(const dash_muse_msg_t *m, uint32_t ms)
 {
+    notice_t gate = notice_gate(m->src, m->kind);
+    if (gate == NOTICE_DROP) return;
     dash_flight_ui_interrupt();
     char title[64], bubble[DASH_MUSE_TEXT + 32];
     agent_title(m, title, sizeof(title));
@@ -2813,7 +2949,7 @@ void dash_ui_show_agent(const dash_muse_msg_t *m, uint32_t ms)
         snprintf(bubble, sizeof(bubble), "%s", what);
     }
     bubble_say(bubble, ms + 2000);
-    popup_open_f(msg_color(m), msg_icon(m), title, bubble, ms, &dash_font_zh16); /* fits \"Claude Code 出错了\" */
+    if (gate == NOTICE_SHOW) popup_open_f(msg_color(m), msg_icon(m), title, bubble, ms, &dash_font_zh16); /* fits \"Claude Code 出错了\" */
 }
 
 void dash_ui_set_lang(dash_lang_t lang)
@@ -3278,7 +3414,7 @@ static void knob_click(void)
 {
     knob_bri_commit();
     if (dash_cc_ui_is_open()) {
-        dash_cc_ui_close(true);
+        if (!dash_cc_ui_click()) dash_cc_ui_close(true); /* the focus list picks a row */
         return;
     }
     if (ui.page == DASH_PAGE_ROOM) {
@@ -3350,6 +3486,12 @@ void dash_ui_knob(dash_knob_ev_t ev, int steps)
 
 void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
 {
+    if (sleep_dark()) { /* the first knob use only lights a sleeping screen */
+        knob_cancel_clicks();
+        sleep_wake(0);
+        return;
+    }
+    if (ui.scr) lv_display_trigger_activity(lv_obj_get_display(ui.scr)); /* keeps it lit */
     ui.wake_until = tick_now() + 30000; /* any knob use lights a dimmed night screen */
     if (ev != DASH_KNOB_TURN) knob.pet_runs = 0;
     if (dash_ota_ui_active()) {
@@ -3535,6 +3677,41 @@ bool dash_ui_cc_is_open(void)
     return dash_cc_ui_is_open();
 }
 
+void dash_ui_set_focus_cb(dash_ui_focus_cb_t cb)
+{
+    dash_cc_ui_set_focus_cb(cb);
+}
+
+void dash_ui_focus_restore(const dash_focus_state_t *focus)
+{
+    dash_cc_ui_focus_restore(focus);
+}
+
+void dash_ui_focus_choose(dash_focus_t mode)
+{
+    dash_cc_ui_focus_choose(mode);
+}
+
+dash_focus_t dash_ui_get_focus(void)
+{
+    return dash_cc_ui_focus();
+}
+
+const dash_focus_state_t *dash_ui_get_focus_state(void)
+{
+    return dash_cc_ui_focus_state();
+}
+
+bool dash_ui_set_sleep_window(int from_min, int to_min)
+{
+    return dash_cc_ui_set_sleep_window(from_min, to_min);
+}
+
+bool dash_ui_screen_off(void)
+{
+    return ui.sleep_shield && !lv_obj_is_hidden(ui.sleep_shield);
+}
+
 int dash_ui_wheel_set_custom(const char *csv)
 {
     return dash_arcade_ui_set_custom(csv);
@@ -3587,6 +3764,11 @@ void dash_ui_set_cover(const char *id, uint16_t *px, void (*release)(void *ptr))
 void dash_ui_debug_cover(bool on)
 {
     dash_music_ui_demo_cover(on);
+}
+
+bool dash_ui_flight_held(void)
+{
+    return dash_cc_ui_is_open() || dash_cc_ui_focus() != DASH_FOCUS_OFF;
 }
 
 bool dash_ui_alert_active(void)

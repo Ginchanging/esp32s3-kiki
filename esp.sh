@@ -27,6 +27,7 @@
 #   ./esp.sh wheel "猪脚饭,麻辣烫,拉面" | reset   the decision wheel's custom options
 #   ./esp.sh vol 0..100|mute|unmute   extension speaker volume (control center; 50 = original)
 #   ./esp.sh cc open|close         open/close the control center (swipe down on the room)
+#   ./esp.sh focus quiet|sleep|off  勿扰 / 睡眠 (screen off) / off; sleep 02:00-06:00|off = daily window
 #   ./esp.sh mirror                live window of the REAL board (frames over USB, click = touch)
 #   ./esp.sh sim [fixture] [--tool pomodoro|calendar|sit|health|arcade|sign|music|wifi]   simulator window
 #   ./esp.sh shots                 render all simulator screenshots into shots/
@@ -78,6 +79,8 @@ case "$action" in
   wheel) campus wheel "$*" ;;
   vol) campus vol "${1:-}" ;;
   cc) campus cc "${1:-open}" ;;
+  focus) campus focus "${1:-}" ;;
+  sleep) campus sleep "${1:-}" ;;
   muse-send) python3 scripts/muse_send.py "$@" ;;
   mirror) idf_env; python -B scripts/mirror.py "$@" ;;
   sim) sim_build >/dev/null; ./build-sim/dash_sim fixtures/1_ok.json "$@" ;;
