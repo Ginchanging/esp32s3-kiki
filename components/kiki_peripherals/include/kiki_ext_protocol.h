@@ -16,6 +16,15 @@
 #define KIKI_EXT_SFX 15
 #define KIKI_EXT_SFX_FIRST 16
 #define KIKI_EXT_SFX_LAST 20
+/* One-way speaker volume, answered never (the rule above): command = KIKI_EXT_VOLUME + level,
+ * level = percent / KIKI_EXT_VOLUME_STEP (0..20 -> 32..52). Level 10 (50 %) is the original
+ * loudness and an extension's setting after boot; the main board repeats its own every few
+ * seconds and as soon as it sees a restarted extension. Older extensions drop it. */
+#define KIKI_EXT_VOLUME 32
+#define KIKI_EXT_VOLUME_STEP 5
+#define KIKI_EXT_VOLUME_LEVELS (100 / KIKI_EXT_VOLUME_STEP + 1)
+#define KIKI_EXT_VOLUME_LAST (KIKI_EXT_VOLUME + KIKI_EXT_VOLUME_LEVELS - 1)
+#define KIKI_EXT_VOLUME_DEFAULT 10
 #define KIKI_EXT_RADAR_HISTORY 8
 #define KIKI_EXT_NO_SAMPLE UINT32_MAX
 

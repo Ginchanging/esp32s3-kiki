@@ -327,6 +327,17 @@ void app_lcd_backlight_on(void)
     backlight_set(bl_pct);
 }
 
+void app_lcd_set_backlight(int pct)
+{
+    bl_pct = pct < 0 ? 0 : pct > 100 ? 100 : (uint32_t)pct;
+    if (bl_ready) backlight_set(bl_pct);
+}
+
+int app_lcd_get_backlight(void)
+{
+    return (int)bl_pct;
+}
+
 void app_lcd_request_reload(void)
 {
     reload_req = true;

@@ -25,6 +25,9 @@
  *   COVER demo|off        labelled demo cover for the song shown (checks colours on the panel)
  *   SIGN off|dnd|onair|brb|sleep | custom <hex>   full-screen status sign (custom text: NVS dash/sign_text)
  *   WHEEL <hex>|reset     custom decision-wheel options, comma-separated UTF-8 (NVS dash/wheel)
+ *   VOL <0..100>|mute|unmute   speaker volume on the extension, as in the control center
+ *                         (NVS dash/sfx_vol, dash/sfx_mute; a short tick plays the new level)
+ *   CC open|close         the control center (brightness, volume), e.g. for mirror screenshots
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -254,6 +257,24 @@ bool app_cmd_handle(char *line)
             }
         }
         printf(P "sign error=invalid_input\n");
+        return true;
+    }
+    if (!strncmp(line, "VOL ", 4)) {
+        const char *v = line + 4;
+        char *end = NULL;
+        long n = strtol(v, &end, 10);
+        bool number = end != v && !*end && n >= 0 && n <= 100;
+        if (!number && strcmp(v, "mute") && strcmp(v, "unmute")) {
+            printf(P "vol error=invalid_input\n");
+            return true;
+        }
+        app_ui_request(line); /* the UI task owns the level and saves it */
+        printf(P "vol request=%s\n", v);
+        return true;
+    }
+    if (!strcmp(line, "CC open") || !strcmp(line, "CC close")) {
+        app_ui_request(line);
+        printf(P "cc %s\n", line + 3);
         return true;
     }
     if (!strncmp(line, "WHEEL ", 6)) {

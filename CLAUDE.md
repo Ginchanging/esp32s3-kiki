@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Firmware for an ESP32-S3 N16R8 desk dashboard on the SYSU campus Wi-Fi (WPA2-Enterprise PEAP), starring **Kiki**, an original pixel cat. The seven outer LVGL pages are Kiki's room, GitHub Actions, servers, Tools, mailbox, Mi Home (米家), and overhead flights. Tools is a non-scrolling 2x4 grid: pomodoro, iCloud agenda, LD2402 desk time, Apple Health, arcade, status sign, music (Now Playing) and Wi-Fi. The UI is bilingual (zh/en).
+Firmware for an ESP32-S3 N16R8 desk dashboard on the SYSU campus Wi-Fi (WPA2-Enterprise PEAP), starring **Kiki**, an original pixel cat. The seven outer LVGL pages are Kiki's room, GitHub Actions, servers, Tools, mailbox, Mi Home (米家), and overhead flights. Tools is a non-scrolling 2x4 grid: pomodoro, iCloud agenda, LD2402 desk time, Apple Health, arcade, status sign, music (Now Playing) and Wi-Fi. A swipe down on the room opens an iPhone-style control center (screen brightness, extension speaker volume, global mute). The UI is bilingual (zh/en).
 
 The 2.8" ILI9341V + FT6336G screen is wired and driven by `main/app_lcd.c`:
 - `./esp.sh mirror` still streams the same frames to a Mac window; clicks there become touches alongside the real touch panel.
@@ -34,6 +34,7 @@ Everything goes through `./esp.sh`. ESP-IDF v6.1 must be at `~/esp/esp-idf-v6.1`
 ./esp.sh sit [status|on|off|range 120|demo]   # LD2402 desk presence and Kiki's stretch reminder
 ./esp.sh cat diary [week]       # write Kiki's diary / weekly report now
 ./esp.sh sign dnd|onair|brb|sleep|off|custom "文字" · wheel "a,b,c"|reset · music "歌名" "歌手"|off · cover demo|off · ext sfx 1..5
+./esp.sh vol 0..100|mute|unmute · cc open|close   # speaker volume (50 = original) / control center
 python3 scripts/now_playing.py [--once] [--dry-run] [--no-cover] [--save-cover c.rgb565]   # Mac Now Playing -> Bemfa kikimusic (+ covers via the hub); UID remembered in server/secrets/bemfa_uid
 ./esp.sh music-agent install|status|log|restart|uninstall   # the same as a LaunchAgent at login (copies into ~/Library/Application Support/KikiNowPlaying; UID via a macOS dialog)
 
@@ -43,7 +44,8 @@ python3 scripts/now_playing.py [--once] [--dry-run] [--no-cover] [--save-cover c
 ./build-sim/dash_sim --shot out.bmp --fixture fixtures/1_ok.json --page 2 --lang en \
     [--act N] [--react N] [--agent done] [--night] [--muse "…"] [--ms 300] [--tool arcade|sign|music] \
     [--music "歌名 - 歌手"|JSON] [--cover demo|c.rgb565] [--sign dnd|onair|brb|sleep|custom:<text>] \
-    [--diary day|week] [--knob click|long|turn:N|hold:N] [--swipe "x0,y0,x1,y1;tap:x,y,n"]   # one screenshot (BMP; `sips -s format png` it)
+    [--diary day|week] [--knob click|long|turn:N|hold:N] [--swipe "x0,y0,x1,y1;tap:x,y,n"] \
+    [--cc] [--volume N] [--muted] [--brightness N] [--no-speaker]   # one screenshot (BMP; `sips -s format png` it)
 cmake -S sim -B build-sim -G Ninja && cmake --build build-sim                # first sim build
 
 ./scripts/gen_fonts.sh          # REQUIRED after adding any Chinese text (see Fonts)
@@ -145,7 +147,7 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 
 **Arcade, status sign, Now Playing.**
 - Logic is pure C in `dash_model` (`dash_arcade.c`: fish game and wheel, deterministic per seed; `dash_music.c`), UI in `dash_arcade_ui.c`, `dash_sign_ui.c`, `dash_music_ui.c`. Moving game sprites are small `lv_image`s over a static PSRAM background, so a frame resends only small areas over SPI; the wheel redraws only while spinning.
-- Sounds: the UI calls the sfx callback (muted switch = NVS `dash/sfx_mute`, best score `dash/fish_best`); `app_ui.c` drops them at night; `app_ext_play_sfx()` wakes the extension task, which sends KEX1 command `KIKI_EXT_SFX + id` (16..20) on its poll socket. **The extension never answers a sound**: a reply would be read as a wrong poll answer. The 200 ms poll cadence is time-based (`next_cycle`), not one poll per wake-up. `ext_audio.c` keeps I2S open 1.5 s after the last sound and shares the `busy` flag with tone/song.
+- Sounds: the UI calls the sfx callback unless the control center's global mute/volume 0 silences it (best score `dash/fish_best`); `app_ui.c` drops them at night; `app_ext_play_sfx()` wakes the extension task, which sends KEX1 command `KIKI_EXT_SFX + id` (16..20) on its poll socket. **The extension never answers a sound**: a reply would be read as a wrong poll answer. The 200 ms poll cadence is time-based (`next_cycle`), not one poll per wake-up. `ext_audio.c` keeps I2S open 1.5 s after the last sound and shares the `busy` flag with tone/song.
 - Status sign: a full-screen overlay on `ui.scr`, closed by any tap, a knob click, leaving Tools, or OTA; a language rebuild re-hangs it. `dash_state_t.sign_mode` (UI-owned, mirrored like night/pomo) gives the LED its own patterns, ranked night > Muse/agent flashes > sign > offline/CI/pomodoro. Custom text: NVS `dash/sign_text`, drawn in zh16 at 2x.
 - The Tools, Arcade and Status menus share a knob selection border that clears after 10 seconds, on page or view changes, and on language rebuilds. Each menu keeps its selection for the next knob click.
 - Now Playing: Bemfa topic `kikimusic` -> `app_music_arrived()` -> `st->music` only (never mailbox, `muse_seq`, LED or NVS). Replay protection is in RAM: within 3 s of (re)subscribing only JSON with a `ts` under 10 minutes old is accepted. Kiki's `listening` layer sits between pomodoro and the routine; the room bubble opens the music tool. Titles are not logged. zh16 holds all of GB2312 (both hanzi levels, symbols, kana) for song titles.
@@ -153,6 +155,13 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 - The listening look uses the approved B headphone sway from `scripts/cat_art.py`. It cycles left, centre, right, centre at 420 ms per frame.
 - Covers (`dash_cover.h`): Bemfa's 256 bytes only carry an id. `now_playing.py` gets the artwork (media-control `artworkData`, Apple Music AppleScript `raw data`, Spotify `artwork url`), converts it with `sips` to 200x200 RGB565 LE (Bayer-dithered), uploads it as `POST /api/music/cover` (pinned cert, `music_token`) and pushes `"c"` = the first 16 hex digits of its SHA-256. The hub's `CoverStore` keeps 24 covers in memory for 24 h (titles never reach it), so the script re-uploads hourly. The fetch task downloads `/api/device/music/cover/<id>` into PSRAM, checks the hash (PSA), and hands the buffer to the UI task via `app_cover_publish/take` -> `dash_ui_set_cover()` (ownership moves; pixels never live in `dash_state_t`). The UI keeps the last cover, so the same album is not fetched again; failures back off to 5 minutes. `music_token` is an optional hub credential (empty file = covers refused). `COVER demo` / sim `--cover demo` / `G` show a cover labelled DEMO; the repo holds no real album art.
 - The music stage shows the cover as a sleeve with the record peeking out (user's choice) and a corner-bracket hint. A tap on the stage, or a knob click while a song shows, opens a full-screen player on `ui.scr` (like the sign, so popups stay above): the 200x200 cover on a gradient from `dash_cover_tint()`, or a CELL=4 vinyl that spins only while playing, plus title (scrolling when long), artist, progress and `-remaining`. Any tap or swipe (gesture bubbling off, so it never pages) or a knob click closes it; so do stopping, leaving Tools, OTA and language rebuilds. The stage timer stops while it is open.
+
+**Control center** (`dash_cc_ui.c`).
+- A swipe down on the room (or the top bar above it) opens a panel on `ui.scr` below the top bar, which stays visible; popups, toasts and OTA (`lv_layer_top`) stay above it. It slides inside a transparent clip frame; the closing animation owns copies of the bar descriptors and frees the pixels in `deleted_cb`, so a language rebuild mid-slide is safe.
+- Two 84x188 `dash_pix` bars (CELL 2, icons at 3x, sentinel ink recoloured per row so it reads on fill and track) and a mute card. Drags are relative (a tap never jumps); bars turn off gesture bubbling, the panel closes on a swipe up, a tap on an empty spot, a knob click, 15 s idle, page changes and OTA; `rebuild()` reopens it. The knob turns volume, HOLD_TURN brightness (no paging while open). The flyover scene waits while it is open.
+- Levels live in the module across rebuilds. Volume `dash/sfx_vol` (0..100, default 50) and the **global** mute `dash/sfx_mute` (the arcade's former game mute, same key; its speaker button now toggles this one, and `sfx()` checks `dash_cc_ui_audible()`). Brightness reuses `dash/lcd_bl` (min 10 in the UI) through `app_lcd_set_backlight()`; `app_ui.c` follows serial `LCD bl` changes. Callbacks report every step; `commit` persists and plays a preview tick (even at night: it is a deliberate action).
+- `dash_state_t.ext_link` (speaker line) = on the hotspot with a poll answered in the last 3 s.
+- KEX1 one-way `KIKI_EXT_VOLUME + pct/5` (32..52), never answered like sounds; the main board sends it before any queued sound, repeats it every 5 s and when a new `boot_id` appears. The extension keeps it in RAM (default level 10 = original loudness) and scales every chunk in `write_chunk()` by `(pct/50)^2` with int16 clamping, so it also changes a song mid-play. Old extensions drop the command.
 
 **Extension board (副板, `ext/`).** A second ESP32-S3 logs into campus Wi-Fi and serves the `Kiki-Ext-xxxx` hotspot (NAPT), SHT30, LD2402 and a speaker. The main board reaches it at 192.168.77.1 (`components/kiki_peripherals/include/kiki_ext_protocol.h`).
 - Its console is on UART0. The native USB port (MAC 8c:45:98:8a:c2:0c) can flash but answers no `@sysu` commands.
@@ -184,7 +193,7 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
   - Only one process can hold the port. An open `mirror` window makes `flash`, `dash` and other serial commands fail.
 - **ESP-IDF builds with `-Werror`** (e.g. `format-truncation`).
 - **Paging wraps.** The first/last tiles can't scroll outwards, so that swipe becomes an `LV_EVENT_GESTURE` on the screen; `page_gesture()` wraps it with `dash_ui_step_page()`. The knob and the sim arrows use the same function.
-- **Swipe up on the room = Tools.** `page_gesture()` also takes vertical gestures: up on the room opens the Tools menu, down on the menu returns home. Nothing on either tile may scroll vertically, or the drag becomes a scroll and the shortcut dies; inside an open tool vertical drags stay scrolls.
+- **Swipe up on the room = Tools, swipe down on the room = control center.** `page_gesture()` also takes vertical gestures: up on the room opens the Tools menu, down on the menu returns home, down on the room (or its top bar) opens the control center, and while it is open a swipe up on the top bar closes it. Nothing on either tile may scroll vertically, or the drag becomes a scroll and the shortcuts die; inside an open tool vertical drags stay scrolls.
 - **Double-tap = home.** `double_tap()` is an event callback on the pointer *indev* (LVGL's short-click streak), not on objects. `dash_ui_create()` attaches it to existing pointer indevs; one created later needs `dash_ui_attach_indev()`. Taps on objects with event callbacks (buttons) don't count. `mirror --cmd` sends commands 0.3 s apart, which is too slow for a double-tap test.
 - **Montserrat has no "·".** English strings shown in Montserrat must avoid U+00B7 (it renders as nothing); Chinese fonts include it.
 - **LVGL 9.6 API.** Deprecated calls such as `lv_obj_add_flag` warn, so use `lv_obj_set_hidden`/`set_clickable`/`set_scrollable`.

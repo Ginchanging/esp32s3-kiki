@@ -232,6 +232,7 @@ typedef struct {
     bool mqtt_connected;
     bool sensor_valid;
     float temp_c, humidity;
+    bool ext_link;      /* on the extension's hotspot and its speaker answered recently */
     dash_music_t music; /* Now Playing from the Bemfa topic kikimusic; never a mailbox message */
 
     /* --- Muse alerts, newest first --- */

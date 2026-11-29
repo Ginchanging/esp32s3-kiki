@@ -25,6 +25,8 @@
 #   ./esp.sh music-agent install|status|log|restart|uninstall   Mac Now Playing in the background at login
 #   ./esp.sh sign dnd|onair|brb|sleep|off | custom "文字"   full-screen status sign
 #   ./esp.sh wheel "猪脚饭,麻辣烫,拉面" | reset   the decision wheel's custom options
+#   ./esp.sh vol 0..100|mute|unmute   extension speaker volume (control center; 50 = original)
+#   ./esp.sh cc open|close         open/close the control center (swipe down on the room)
 #   ./esp.sh mirror                live window of the REAL board (frames over USB, click = touch)
 #   ./esp.sh sim [fixture] [--tool pomodoro|calendar|sit|health|arcade|sign|music|wifi]   simulator window
 #   ./esp.sh shots                 render all simulator screenshots into shots/
@@ -74,6 +76,8 @@ case "$action" in
   music-agent) scripts/now_playing_agent.sh "${1:-status}" ;;
   sign) campus sign "$*" ;;
   wheel) campus wheel "$*" ;;
+  vol) campus vol "${1:-}" ;;
+  cc) campus cc "${1:-open}" ;;
   muse-send) python3 scripts/muse_send.py "$@" ;;
   mirror) idf_env; python -B scripts/mirror.py "$@" ;;
   sim) sim_build >/dev/null; ./build-sim/dash_sim fixtures/1_ok.json "$@" ;;

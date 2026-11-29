@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "dash_cat.h"
+#include "dash_cc_ui.h"
 #include "dash_i18n.h"
 #include "dash_pix.h"
 #include "dash_theme.h"
@@ -67,7 +68,6 @@ static const uint32_t palette[128] = {
 static struct {
     /* kept while the tool is closed */
     uint32_t best;
-    bool muted;
     int menu_focus;
     wheel_set_t set;
     uint32_t seed;
@@ -148,12 +148,12 @@ static const lv_font_t *body_font(void)
 
 static void sfx(dash_sfx_t s)
 {
-    if (s != DASH_SFX_NONE && !ar.muted && ar.sfx_cb) ar.sfx_cb(s);
+    if (s != DASH_SFX_NONE && dash_cc_ui_audible() && ar.sfx_cb) ar.sfx_cb(s);
 }
 
 static void save(void)
 {
-    if (ar.save_cb) ar.save_cb(ar.best, ar.muted);
+    if (ar.save_cb) ar.save_cb(ar.best);
 }
 
 static void stop_timer(void)
@@ -664,19 +664,19 @@ static void build_view(view_t v)
 
 static void set_mute_label(void)
 {
-    set_value(ar.mute_label, ar.muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
-    lv_color_t ink = lv_color_hex(ar.muted ? T_GREY : T_ACCENT);
+    bool muted = !dash_cc_ui_audible();
+    set_value(ar.mute_label, muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
+    lv_color_t ink = lv_color_hex(muted ? T_GREY : T_ACCENT);
     if (ar.mute_label && !lv_color_eq(ink, lv_obj_get_style_text_color(ar.mute_label, 0))) {
         lv_obj_set_style_text_color(ar.mute_label, ink, 0);
     }
 }
 
+/* The same mute as the control center's (which reports it to the app and calls back here). */
 static void mute_clicked(lv_event_t *e)
 {
     (void)e;
-    ar.muted = !ar.muted;
-    set_mute_label();
-    save();
+    dash_cc_ui_toggle_mute();
 }
 
 void dash_arcade_ui_create(lv_obj_t *pane)
@@ -764,11 +764,14 @@ void dash_arcade_ui_set_save_cb(dash_ui_arcade_save_cb_t cb)
     ar.save_cb = cb;
 }
 
-void dash_arcade_ui_restore(uint32_t fish_best, bool muted)
+void dash_arcade_ui_restore(uint32_t fish_best)
 {
     ar.best = fish_best;
-    ar.muted = muted;
     ar.game.best = ar.game.best > fish_best ? ar.game.best : fish_best;
+}
+
+void dash_arcade_ui_levels_changed(void)
+{
     set_mute_label();
 }
 

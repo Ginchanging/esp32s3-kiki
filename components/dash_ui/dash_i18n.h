@@ -163,6 +163,12 @@ typedef enum {
     S_WHEEL_SET_BREAK,
     S_WHEEL_SET_LUCK,
     S_WHEEL_SET_CUSTOM,
+    S_CC_BRIGHTNESS,
+    S_CC_VOLUME,
+    S_CC_MUTE,
+    S_CC_MUTED,
+    S_CC_SPEAKER_ON,
+    S_CC_SPEAKER_OFF,
     S_COUNT
 } dash_str_t;
 

@@ -68,6 +68,7 @@ add_test(NAME health_ui COMMAND ${Python3_EXECUTABLE} ${ROOT}/tests/test_health_
 add_test(NAME calendar_ui COMMAND ${Python3_EXECUTABLE} ${ROOT}/tests/test_calendar_ui.py $<TARGET_FILE:dash_sim> ${ROOT}/fixtures/16_calendar.json)
 add_test(NAME actions_ui COMMAND ${Python3_EXECUTABLE} ${ROOT}/tests/test_actions_ui.py $<TARGET_FILE:dash_sim> ${ROOT}/fixtures/2_gh_failed.json)
 add_test(NAME tools_ui COMMAND ${Python3_EXECUTABLE} ${ROOT}/tests/test_tools_ui.py $<TARGET_FILE:dash_sim> ${ROOT}/fixtures/1_ok.json)
+add_test(NAME cc_ui COMMAND ${Python3_EXECUTABLE} ${ROOT}/tests/test_cc_ui.py $<TARGET_FILE:dash_sim> ${ROOT}/fixtures/1_ok.json)
 add_test(NAME sit_ui COMMAND ${Python3_EXECUTABLE} ${ROOT}/tests/test_sit_ui.py $<TARGET_FILE:dash_sim> ${ROOT}/fixtures/1_ok.json)
 add_executable(test_idle ../tests/test_idle.c)
 target_link_libraries(test_idle PRIVATE dash_model cjson)

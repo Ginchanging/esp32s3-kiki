@@ -10,6 +10,7 @@
  * printf corrupted fails the checksum; the viewer then asks for MIRROR full.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -238,13 +239,38 @@ static void save_pomo_duration(int minutes)
     app_nvs_set_u32("dash", "pomo_focus", (uint32_t)minutes);
 }
 
-/* Arcade: the fish game's best score and the mute switch (NVS dash/fish_best, dash/sfx_mute). */
-static uint32_t saved_best, saved_mute;
+/* Arcade: the fish game's best score (NVS dash/fish_best). */
+static uint32_t saved_best;
 
-static void save_arcade(uint32_t best, bool muted)
+static void save_arcade(uint32_t best)
 {
     if (best != saved_best && app_nvs_set_u32("dash", "fish_best", best) == ESP_OK) saved_best = best;
+}
+
+/* Control center: speaker volume and the global mute (NVS dash/sfx_vol, dash/sfx_mute; the
+ * arcade's mute switch became this one), screen brightness (NVS dash/lcd_bl, as LCD bl). */
+static uint32_t saved_vol = 50, saved_mute, saved_bl = 100;
+static int shown_bl; /* what the panel shows, to follow LCD bl from the serial port */
+
+static void volume_changed(int volume, bool muted, bool commit)
+{
+    app_ext_set_volume(muted ? 0 : volume);
+    if (!commit) return;
+    if ((uint32_t)volume != saved_vol && app_nvs_set_u32("dash", "sfx_vol", (uint32_t)volume) == ESP_OK) {
+        saved_vol = (uint32_t)volume;
+    }
     if ((uint32_t)muted != saved_mute && app_nvs_set_u32("dash", "sfx_mute", muted) == ESP_OK) saved_mute = muted;
+    /* Hear the new level; asked for by hand, so even at night. */
+    if (!muted && volume > 0) app_ext_play_sfx(DASH_SFX_TICK);
+}
+
+static void brightness_changed(int percent, bool commit)
+{
+    app_lcd_set_backlight(percent);
+    shown_bl = percent;
+    if (commit && (uint32_t)percent != saved_bl && app_nvs_set_u32("dash", "lcd_bl", (uint32_t)percent) == ESP_OK) {
+        saved_bl = (uint32_t)percent;
+    }
 }
 
 /* Arcade sounds go to the extension's speaker, never at night (a dorm). */
@@ -271,6 +297,14 @@ static void apply_ui_request(const char *line)
         printf("dash: wheel options=%d\n", n);
     } else if (!strcmp(line, "COVER demo") || !strcmp(line, "COVER off")) {
         dash_ui_debug_cover(line[6] == 'd');
+    } else if (!strncmp(line, "VOL ", 4)) {
+        bool muted;
+        int volume = dash_ui_get_volume(&muted);
+        if (!strcmp(line + 4, "mute")) dash_ui_set_volume(volume, true);
+        else if (!strcmp(line + 4, "unmute")) dash_ui_set_volume(volume ? volume : 50, false);
+        else dash_ui_set_volume(atoi(line + 4), false);
+    } else if (!strcmp(line, "CC open") || !strcmp(line, "CC close")) {
+        dash_ui_cc_show(line[3] == 'o');
     }
 }
 
@@ -350,10 +384,18 @@ void ui_task(void *arg)
     }
     app_nvs_get_u32("dash", "diary_day", &diary_day);
     app_nvs_get_u32("dash", "fish_best", &saved_best);
-    app_nvs_get_u32("dash", "sfx_mute", &saved_mute);
-    dash_ui_arcade_restore(saved_best, saved_mute != 0);
+    dash_ui_arcade_restore(saved_best);
     dash_ui_set_arcade_save_cb(save_arcade);
     dash_ui_set_sfx_cb(play_sfx);
+    app_nvs_get_u32("dash", "sfx_vol", &saved_vol);
+    app_nvs_get_u32("dash", "sfx_mute", &saved_mute);
+    saved_vol = saved_vol > 100 ? 50 : saved_vol;
+    saved_bl = (uint32_t)app_lcd_get_backlight(); /* display_create() read dash/lcd_bl */
+    shown_bl = (int)saved_bl;
+    dash_ui_levels_restore((int)saved_bl, (int)saved_vol, saved_mute != 0);
+    app_ext_set_volume(saved_mute ? 0 : (int)saved_vol);
+    dash_ui_set_volume_cb(volume_changed);
+    dash_ui_set_brightness_cb(brightness_changed);
     {
         static char text[DASH_WHEEL_TEXT]; /* also holds the sign text; read once at start */
         if (app_nvs_get_str("dash", "wheel", text, sizeof(text)) == ESP_OK) dash_ui_wheel_set_custom(text);
@@ -415,6 +457,11 @@ void ui_task(void *arg)
         if (app_lcd_poll()) { /* LCD settings changed: redraw with the new orientation/colours */
             lv_obj_invalidate(lv_screen_active());
             lv_obj_invalidate(lv_layer_top());
+        }
+        if (app_lcd_get_backlight() != shown_bl) { /* LCD bl / reset over serial (already saved) */
+            shown_bl = app_lcd_get_backlight();
+            saved_bl = (uint32_t)shown_bl;
+            dash_ui_set_brightness(shown_bl);
         }
         char cat_req[64];
         if (app_take_cat_request(cat_req, sizeof(cat_req))) {

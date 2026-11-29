@@ -11,6 +11,7 @@
 #include "dash_health_ui.h"
 #include "dash_tools_ui.h"
 #include "dash_arcade_ui.h"
+#include "dash_cc_ui.h"
 #include "dash_music_ui.h"
 #include "dash_sign_ui.h"
 #include "dash_season.h"
@@ -699,6 +700,7 @@ static void select_tool(dash_tool_t tool)
 static void root_page_changed(int page)
 {
     if (ui.page == page) return;
+    dash_cc_ui_close(false);
     action_close();
     knob_page_leave();
     dash_menu_focus_clear();
@@ -780,10 +782,26 @@ static void goto_page(lv_event_t *e)
     dash_ui_set_page((int)(intptr_t)lv_event_get_user_data(e), true);
 }
 
+static bool cc_allowed(void)
+{
+    return ui.tv && ui.page == DASH_PAGE_ROOM && ui.tool == DASH_TOOL_NONE && !dash_ota_ui_active() &&
+           !dash_flight_ui_scene_active();
+}
+
+static void cc_open(bool anim)
+{
+    if (!cc_allowed()) return;
+    knob_page_leave();
+    ui.wake_until = tick_now() + 30000; /* the panel is not dimmed; the room behind wakes too */
+    dash_cc_ui_open(ui.scr, anim);
+    if (ui.have_last) dash_cc_ui_update(&ui.last);
+}
+
 /* The first and last tiles cannot scroll outwards, so a swipe there is not taken by the
  * tileview and LVGL reports it as a gesture instead (it bubbles up to the screen):
  * wrap around. Nothing on the room or the Tools menu scrolls vertically, so a swipe up on
- * the room opens the Tools menu and a swipe down on that menu goes back home. */
+ * the room opens the Tools menu, a swipe down on it (or on the top bar above it) opens the
+ * control center, and a swipe down on the Tools menu goes back home. */
 static void page_gesture(lv_event_t *e)
 {
     lv_indev_t *indev = lv_indev_active();
@@ -791,6 +809,16 @@ static void page_gesture(lv_event_t *e)
         return;
     }
     lv_dir_t dir = lv_indev_get_gesture_dir(indev);
+    if (dash_cc_ui_is_open()) { /* a swipe on the top bar above the panel */
+        lv_indev_wait_release(indev);
+        if (dir == LV_DIR_TOP) dash_cc_ui_close(true);
+        return;
+    }
+    if (dir == LV_DIR_BOTTOM && ui.page == DASH_PAGE_ROOM && ui.tool == DASH_TOOL_NONE) {
+        cc_open(true);
+        lv_indev_wait_release(indev); /* no tap on Kiki, the bubble or the calendar at the end */
+        return;
+    }
     if (ui.tool != DASH_TOOL_NONE) {
         /* A horizontal drag inside a locked tile could otherwise click its row on release. */
         if (dir == LV_DIR_LEFT || dir == LV_DIR_RIGHT) lv_indev_wait_release(indev);
@@ -1560,6 +1588,7 @@ static void build_mihome(lv_obj_t *t)
 
 static void destroy_pix(void)
 {
+    dash_cc_ui_destroy(); /* rebuild() opens it again */
     action_close();
     dash_tools_ui_destroy();
     dash_sit_ui_destroy();
@@ -1677,6 +1706,7 @@ static void build(void)
 
 static void rebuild(void)
 {
+    bool cc_was_open = dash_cc_ui_is_open();
     ui.mi_unlock_id[0] = '\0';
     sit_close();
     knob_rebuild();
@@ -1703,6 +1733,7 @@ static void rebuild(void)
     ui.tv = NULL;
     build();
     if (dash_sign_ui_mode() != DASH_SIGN_OFF) dash_sign_ui_show(ui.scr, dash_sign_ui_mode());
+    if (cc_was_open) cc_open(false);
     lv_screen_load(ui.scr);
     lv_obj_delete(blank);
     if (ui.have_last) {
@@ -2645,6 +2676,7 @@ void dash_ui_show_sit(bool demo)
 void dash_ui_create(lv_display_t *disp, dash_lang_t lang)
 {
     sit_close();
+    dash_cc_ui_close(false);
     action_close();
     knob_rebuild();
     dash_ui_lang_cb_t lcb = ui.lang_cb;
@@ -2690,10 +2722,12 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
     if (ui.debug_night == 1) sky_now += (23 - ((sky_now + DASH_TZ_OFFSET_S)/3600)%24)*3600;
     if (ui.tool == DASH_TOOL_MUSIC) dash_music_ui_update(&ui.last.music, now);
     dash_sign_ui_tick();
+    dash_cc_ui_update(&ui.last);
     dash_ota_ui_update(&st->ota);
     if (dash_ota_ui_active()) {
         knob_cancel_clicks();
         sit_close();
+        dash_cc_ui_close(false);
         action_close();
         /* An update outranks games and the status sign (and frees their memory). */
         if (ui.tool == DASH_TOOL_ARCADE || ui.tool == DASH_TOOL_SIGN || ui.tool == DASH_TOOL_MUSIC) {
@@ -2702,7 +2736,8 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
         ui.wake_until = tick_now() + 10000;
         dash_flight_ui_interrupt();
     }
-    dash_flight_ui_update(&ui.last.flights, now, sky_now, dash_ui_alert_active());
+    /* The outdoor scene would play hidden under the control center: it waits like for a popup. */
+    dash_flight_ui_update(&ui.last.flights, now, sky_now, dash_ui_alert_active() || dash_cc_ui_is_open());
 }
 
 void dash_ui_on_event(const dash_event_t *e)
@@ -2802,6 +2837,7 @@ void dash_ui_set_page(int page, bool anim)
     if (!ui.tv || page < 0 || page >= DASH_UI_PAGES) {
         return;
     }
+    dash_cc_ui_close(false); /* three knob clicks, a double tap: home means the room itself */
     if (ui.page == page) select_tool(DASH_TOOL_NONE);
     else root_page_changed(page);
     lv_tileview_set_tile_by_index(ui.tv, (uint32_t)page, 0, anim ? LV_ANIM_ON : LV_ANIM_OFF);
@@ -3241,6 +3277,10 @@ static void pet_turn(int steps, uint32_t at_ms)
 static void knob_click(void)
 {
     knob_bri_commit();
+    if (dash_cc_ui_is_open()) {
+        dash_cc_ui_close(true);
+        return;
+    }
     if (ui.page == DASH_PAGE_ROOM) {
         if (!ui.popup && !dash_flight_ui_scene_active() && dash_cat_reacting() == DASH_CAT_REACT_NONE) {
             dash_cat_react(DASH_CAT_REACT_TOUCH);
@@ -3323,6 +3363,10 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
     switch (ev) {
     case DASH_KNOB_TURN:
         if (!steps) break;
+        if (dash_cc_ui_is_open()) {
+            dash_cc_ui_turn(steps, false); /* volume */
+            break;
+        }
         switch (ui.page) {
         case DASH_PAGE_ROOM: pet_turn(steps, at_ms); break;
         case DASH_PAGE_GITHUB: github_turn(steps); break;
@@ -3346,7 +3390,8 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
         break;
     case DASH_KNOB_HOLD_TURN:
         knob_bri_commit();
-        dash_ui_step_page(steps);
+        if (dash_cc_ui_is_open()) dash_cc_ui_turn(steps, true); /* brightness; paging would close it */
+        else dash_ui_step_page(steps);
         break;
     case DASH_KNOB_RELEASE:
         knob_bri_commit();
@@ -3440,9 +3485,54 @@ void dash_ui_set_arcade_save_cb(dash_ui_arcade_save_cb_t cb)
     dash_arcade_ui_set_save_cb(cb);
 }
 
-void dash_ui_arcade_restore(uint32_t fish_best, bool muted)
+void dash_ui_arcade_restore(uint32_t fish_best)
 {
-    dash_arcade_ui_restore(fish_best, muted);
+    dash_arcade_ui_restore(fish_best);
+}
+
+void dash_ui_set_volume_cb(dash_ui_volume_cb_t cb)
+{
+    dash_cc_ui_set_volume_cb(cb);
+}
+
+void dash_ui_set_brightness_cb(dash_ui_brightness_cb_t cb)
+{
+    dash_cc_ui_set_brightness_cb(cb);
+}
+
+void dash_ui_levels_restore(int brightness, int volume, bool muted)
+{
+    dash_cc_ui_restore(brightness, volume, muted);
+}
+
+void dash_ui_set_brightness(int percent)
+{
+    dash_cc_ui_set_brightness(percent);
+}
+
+void dash_ui_set_volume(int volume, bool muted)
+{
+    dash_cc_ui_set_volume(volume, muted);
+}
+
+int dash_ui_get_volume(bool *muted)
+{
+    return dash_cc_ui_volume(muted);
+}
+
+void dash_ui_cc_show(bool open)
+{
+    if (!open) dash_cc_ui_close(true);
+    else if (!dash_cc_ui_is_open()) {
+        if (ui.tv && ui.page != DASH_PAGE_ROOM) dash_ui_set_page(DASH_PAGE_ROOM, false);
+        else if (ui.tool != DASH_TOOL_NONE) select_tool(DASH_TOOL_NONE);
+        cc_open(true);
+    }
+}
+
+bool dash_ui_cc_is_open(void)
+{
+    return dash_cc_ui_is_open();
 }
 
 int dash_ui_wheel_set_custom(const char *csv)

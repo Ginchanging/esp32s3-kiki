@@ -172,6 +172,9 @@ void app_ext_task(void *arg);
 bool app_ext_command(const char *line);
 /* Arcade sound on the extension's speaker: never blocks, the extension task sends it. */
 void app_ext_play_sfx(int sfx);
+/* Speaker volume 0..100 % for the extension (control center; 50 = its original loudness). Never
+ * blocks; the extension task sends it, repeats it, and resends it to a restarted extension. */
+void app_ext_set_volume(int pct);
 
 /* Hub endpoint; the certificate is pinned (main/certs/hub.pem). */
 #define DASH_HUB_BASE "https://8.138.138.222:8443"
@@ -231,6 +234,9 @@ bool app_lcd_draw(int x1, int y1, int x2, int y2, uint16_t *px); /* byte-swaps p
 void app_lcd_wait(void);                                         /* until the queued DMA is done */
 bool app_lcd_touch(int *x, int *y);                              /* true while a finger is down */
 void app_lcd_backlight_on(void);                                 /* after the first frame */
+/* Control center brightness: applied at once (UI task), persisted by the caller in dash/lcd_bl. */
+void app_lcd_set_backlight(int pct);
+int app_lcd_get_backlight(void);
 void app_lcd_request_reload(void);                               /* settings changed (LCD command) */
 bool app_lcd_poll(void);                                         /* applies a reload; true = redraw */
 void app_lcd_print_status(const char *prefix);

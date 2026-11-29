@@ -3,7 +3,8 @@
  *
  * Interactive:  dash_sim [fixtures/ok.json] [--lang zh|en] [--tool pomodoro|calendar|sit|health|arcade|sign|music|wifi] [--sit-demo]
  *   mouse = touch (tap Kiki = meow, long-press Kiki = pomodoro), drag to swipe pages,
- *           drag up on the room = Tools, drag down on the Tools menu = room
+ *           drag up on the room = Tools, drag down on the Tools menu = room,
+ *           drag down on the room = control center (brightness, volume, mute)
  *   1..9  load the Nth fixture in the same folder      <- / ->  previous / next page (wraps)
  *   s / f / x  CI passed / failed / started            d / u   server down / back up
  *   m     Muse alert                                    p       pomodoro start/pause
@@ -16,6 +17,7 @@
  *   k / K knob: context click / long press (pomodoro)
  *   g     Now Playing on/off                      z       cycle the status sign (Tools > Status)
  *   G     labelled demo cover on/off (tap the music stage for the full-screen player)
+ *   down / up  open / close the control center   ([ ] = volume, { } = brightness while open)
  *   q     quit
  *   A second small window shows the virtual status LED.
  *
@@ -36,9 +38,13 @@
  *            [--hotspot-alert new|away]  (hotspot alert message + popup)
  *            [--knob 'turn:1;wait:150;turn:-1;wait:150;turn:1;wait:150;turn:-1']
  *              click|long|release|turn:N|hold:N|wait:MS, separated by semicolons
+ *            [--cc] [--volume 0..100] [--muted] [--brightness 10..100] [--no-speaker]
+ *                                     (control center, opened before --knob/--swipe run)
+ *            [--swipe 'x0,y0,x1,y1;tap:x,y,n;wait:MS;muse;lang']  (fake finger; prints pages,
+ *                                      tools and whether the control center is open)
  *
  * Fixtures are hub JSON (/api/device/status) plus an optional "_sim" object
- * describing device-side state (Wi-Fi, MQTT, sensor, Muse history, now).
+ * describing device-side state (Wi-Fi, MQTT, sensor, Muse history, now, ext_link).
  */
 #include <dirent.h>
 #include <stdio.h>
@@ -75,9 +81,23 @@ static void sim_sfx(dash_sfx_t sfx)
     printf("[sim] sfx=%s\n", (unsigned)sfx < DASH_SFX_COUNT ? sfx_names[sfx] : "?");
 }
 
-static void sim_arcade_save(uint32_t best, bool muted)
+static void sim_arcade_save(uint32_t best)
 {
-    printf("[sim] arcade best=%u muted=%d\n", (unsigned)best, muted);
+    printf("[sim] arcade best=%u\n", (unsigned)best);
+}
+
+/* Control center levels (the board keeps them in NVS dash/sfx_vol, sfx_mute, lcd_bl). */
+static int sim_volume = 50, sim_brightness = 100;
+static bool sim_muted, sim_cc, sim_no_speaker; /* --no-speaker = _sim.ext_link false */
+
+static void sim_volume_cb(int volume, bool muted, bool commit)
+{
+    printf("[sim] volume=%d muted=%d commit=%d\n", volume, muted, commit);
+}
+
+static void sim_brightness_cb(int percent, bool commit)
+{
+    printf("[sim] brightness=%d commit=%d\n", percent, commit);
 }
 static dash_wifi_status_t sim_wifi = {
     .paired = true, .have_profile = true, .online = true,
@@ -224,6 +244,7 @@ static void apply_sim_section(const char *json, size_t len)
     state.mqtt_configured = true;
     state.mqtt_connected = true;
     state.sensor_valid = false;
+    state.ext_link = true;
     state.fetch_failures = 0;
     state.muse_count = 0;
     fixture_now = 0;
@@ -253,6 +274,9 @@ static void apply_sim_section(const char *json, size_t len)
         }
         if ((v = cJSON_GetObjectItemCaseSensitive(sim, "clock_valid")) && cJSON_IsBool(v)) {
             state.clock_valid = cJSON_IsTrue(v);
+        }
+        if ((v = cJSON_GetObjectItemCaseSensitive(sim, "ext_link")) && cJSON_IsBool(v)) {
+            state.ext_link = cJSON_IsTrue(v);
         }
         const cJSON *sensor = cJSON_GetObjectItemCaseSensitive(sim, "sensor");
         if (cJSON_IsObject(sensor)) {
@@ -685,6 +709,9 @@ static void select_initial_view(int page, dash_tool_t tool)
 {
     dash_ui_set_sfx_cb(sim_sfx);
     dash_ui_set_arcade_save_cb(sim_arcade_save);
+    dash_ui_set_volume_cb(sim_volume_cb);
+    dash_ui_set_brightness_cb(sim_brightness_cb);
+    dash_ui_levels_restore(sim_brightness, sim_volume, sim_muted);
     dash_ui_set_sit_status(&fixture_sit);
     dash_ui_set_wifi_status(&sim_wifi);
     apply_music(music_arg, fixture_now ? fixture_now : (int64_t)time(NULL));
@@ -715,6 +742,7 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
         return 1;
     }
     apply_ota_demo();
+    if (sim_no_speaker) state.ext_link = false;
     int64_t now = now_arg ? now_arg : fixture_now ? fixture_now : (int64_t)time(NULL);
     calendar_shot_now = now;
     dash_ui_set_mi_cb(mi_request);
@@ -783,6 +811,11 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
         dash_ui_show_agent(&state.muse[0], 0);
         printf("diary (%zu bytes): %s\n", strlen(m.text), m.text);
     }
+    if (sim_cc) {
+        dash_ui_update(&state, now); /* the speaker line follows the fixture */
+        dash_ui_cc_show(true);
+        run_for(300); /* the slide in */
+    }
     if (knob) {
         if (!knob_sequence(knob)) {
             fprintf(stderr, "invalid --knob sequence\n");
@@ -803,9 +836,11 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
             int x0, y0, x1, y1, n, used = 0;
             int before = dash_ui_get_page();
             dash_tool_t before_tool = dash_ui_get_tool();
+            int before_cc = dash_ui_cc_is_open();
             if (sscanf(q, "wait:%d%n", &n, &used) == 1) {
                 run_for(n);
-                printf("wait %d ms page=%d tool=%s\n", n, dash_ui_get_page(), tool_names[dash_ui_get_tool()]);
+                printf("wait %d ms page=%d tool=%s cc=%d\n", n, dash_ui_get_page(), tool_names[dash_ui_get_tool()],
+                       dash_ui_cc_is_open());
             } else if (!strncmp(q, "muse", 4)) {
                 dash_ui_show_muse("Muse priority test", now, 6000);
                 used = 4;
@@ -814,12 +849,14 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
                 used = 4;
             } else if (sscanf(q, "tap:%d,%d,%d%n", &x0, &y0, &n, &used) == 3) {
                 taps(x0, y0, n);
-                printf("tap x%d at %d,%d  page %d -> %d  tool %s -> %s\n", n, x0, y0, before, dash_ui_get_page(),
-                       tool_names[before_tool], tool_names[dash_ui_get_tool()]);
+                printf("tap x%d at %d,%d  page %d -> %d  tool %s -> %s  cc %d -> %d\n", n, x0, y0, before,
+                       dash_ui_get_page(), tool_names[before_tool], tool_names[dash_ui_get_tool()], before_cc,
+                       dash_ui_cc_is_open());
             } else if (sscanf(q, "%d,%d,%d,%d%n", &x0, &y0, &x1, &y1, &used) == 4) {
                 swipe(x0, y0, x1, y1);
-                printf("swipe %d,%d->%d,%d  page %d -> %d  tool %s -> %s\n", x0, y0, x1, y1, before, dash_ui_get_page(),
-                       tool_names[before_tool], tool_names[dash_ui_get_tool()]);
+                printf("swipe %d,%d->%d,%d  page %d -> %d  tool %s -> %s  cc %d -> %d\n", x0, y0, x1, y1, before,
+                       dash_ui_get_page(), tool_names[before_tool], tool_names[dash_ui_get_tool()], before_cc,
+                       dash_ui_cc_is_open());
             } else {
                 break;
             }
@@ -1038,6 +1075,8 @@ static void key_cb(lv_event_t *e)
         dash_ui_step_page(-1);
     } else if (k == LV_KEY_RIGHT) {
         dash_ui_step_page(1);
+    } else if (k == LV_KEY_DOWN || k == LV_KEY_UP) {
+        dash_ui_cc_show(k == LV_KEY_DOWN);
     } else if (k == 'm' || k == 'M') {
         static int next;
         const char *text = muse_samples[next++ % 4];
@@ -1147,6 +1186,7 @@ static int run_interactive(const char *fixture, int page, dash_tool_t tool, dash
     select_initial_view(page, tool);
     dash_ui_update(&state, sim_now());
     if (sit_demo) dash_ui_show_sit(true);
+    if (sim_cc) dash_ui_cc_show(true);
 
     /* keyboard: an invisible focused object on the top layer receives LV_EVENT_KEY */
     lv_group_t *g = lv_group_create();
@@ -1226,6 +1266,16 @@ int main(int argc, char **argv)
             flyover = true;
         } else if (!strcmp(a, "--sit-demo")) {
             sit_demo = true;
+        } else if (!strcmp(a, "--cc")) {
+            sim_cc = true;
+        } else if (!strcmp(a, "--muted")) {
+            sim_muted = true;
+        } else if (!strcmp(a, "--no-speaker")) {
+            sim_no_speaker = true;
+        } else if (!strcmp(a, "--volume") && v) {
+            sim_volume = atoi(v), ++i;
+        } else if (!strcmp(a, "--brightness") && v) {
+            sim_brightness = atoi(v), ++i;
         } else if (!strcmp(a, "--act") && v) {
             act = atoi(v), ++i;
         } else if (!strcmp(a, "--react") && v) {

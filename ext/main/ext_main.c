@@ -356,6 +356,10 @@ static void serve(int fd)
             ext_trigger_sfx((uint8_t)(command - KIKI_EXT_SFX)); /* one-way: never answered */
             continue;
         }
+        if (command >= KIKI_EXT_VOLUME && command <= KIKI_EXT_VOLUME_LAST) {
+            ext_audio_set_volume((int)(command - KIKI_EXT_VOLUME)); /* one-way: never answered */
+            continue;
+        }
         if (command != KIKI_EXT_POLL && command != KIKI_EXT_TONE && command != KIKI_EXT_SONG) continue;
         kiki_ext_reply_t reply = {.magic = htonl(KIKI_EXT_MAGIC), .nonce = in.request.nonce};
         if (command == KIKI_EXT_TONE) {
@@ -506,14 +510,15 @@ static bool command(char *line)
                "upstream=%d napt=%d overlap=%d ip=%s "
                "held=%d stopped=%d pending=%d "
                "temp_age_ms=%" PRIu32 " temp_centi=%" PRId32 " humidity_centi=%" PRIu32
-               " radar_baud=%" PRIu32 " radar_cm=%d udp=%d udp_err=%d replies=%u\n",
+               " radar_baud=%" PRIu32 " radar_cm=%d udp=%d udp_err=%d replies=%u volume=%d\n",
                ssid, ap != NULL, clients.num, KIKI_EXT_CLIENTS, main_known, atomic_load(&turned_away),
                campus_net_online(), routing, overlap, KIKI_EXT_IP,
                hold.owner != 0, hold.stopped && !routing && !campus_net_online(), hold.pending,
                ntohl(snapshot.temp_age_ms), (int32_t)ntohl(snapshot.temp_centi),
                ntohl(snapshot.humidity_centi), ntohl(snapshot.radar_baud),
                snapshot.radar_count ? (int)ntohl(snapshot.radar[ntohl(snapshot.radar_count) - 1].distance_cm) : -1,
-               atomic_load(&listener_ready), atomic_load(&listener_error), atomic_load(&local_replies));
+               atomic_load(&listener_ready), atomic_load(&listener_error), atomic_load(&local_replies),
+               ext_audio_volume() * KIKI_EXT_VOLUME_STEP);
     } else if (!strcmp(line, "EXT UPSTREAM RESUME")) {
         bool queued = ap && campus_net_request_hold(UINT64_MAX, false);
         printf(PREFIX "ext_upstream queued=%d\n", queued);

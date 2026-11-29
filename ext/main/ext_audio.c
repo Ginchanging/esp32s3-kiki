@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdatomic.h>
 #include "driver/i2s_std.h"
+#include "kiki_ext_protocol.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -13,6 +14,26 @@
 
 /* One I2S channel at a time: the tone and the song share GPIO 4/5/6. */
 static atomic_bool busy;
+/* The main board's volume level (KIKI_EXT_VOLUME_DEFAULT = the original loudness). */
+static atomic_int volume = KIKI_EXT_VOLUME_DEFAULT;
+
+void ext_audio_set_volume(int level)
+{
+    if (level >= 0 && level < KIKI_EXT_VOLUME_LEVELS) atomic_store(&volume, level);
+}
+
+int ext_audio_volume(void)
+{
+    return atomic_load(&volume);
+}
+
+/* (percent / 50)^2: 50 % = 1.0 (unchanged), 100 % = 4.0 (+12 dB), 25 % = 0.25 (-12 dB).
+ * Loudness feels roughly logarithmic, so the square spreads the steps more evenly than a line. */
+static float volume_gain(void)
+{
+    float x = (float)atomic_load(&volume) / KIKI_EXT_VOLUME_DEFAULT;
+    return x * x;
+}
 
 static esp_err_t open_tx(i2s_chan_handle_t *tx)
 {
@@ -42,8 +63,16 @@ static void close_tx(i2s_chan_handle_t tx)
     i2s_del_channel(tx);
 }
 
+/* Every sound passes through here, so the volume applies to all of them, even mid-song. */
 static esp_err_t write_chunk(i2s_chan_handle_t tx, int16_t buffer[CHUNK][2])
 {
+    float gain = volume_gain();
+    if (gain != 1.0f) {
+        for (int n = 0; n < CHUNK; ++n) {
+            float v = buffer[n][0] * gain;
+            buffer[n][0] = buffer[n][1] = (int16_t)(v > 32767.0f ? 32767.0f : v < -32768.0f ? -32768.0f : v);
+        }
+    }
     size_t written;
     esp_err_t err = i2s_channel_write(tx, buffer, sizeof(int16_t[CHUNK][2]), &written, 250);
     return err == ESP_OK && written != sizeof(int16_t[CHUNK][2]) ? ESP_ERR_TIMEOUT : err;

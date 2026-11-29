@@ -3,6 +3,7 @@
 #   sheet_pages_zh / _en   the 7 outer pages
 #   sheet_tools           the tools in both languages
 #   sheet_fun             status signs, Now Playing (covers, full screen) and the knob arcade
+#   sheet_cc              the control center (swipe down on the room): brightness, volume, mute
 #   sheet_routine          Kiki through the day (every activity)
 #   sheet_reactions        CI pass / fail / start, server down / up, Muse, touch, morning
 #   sheet_moods            worried / nervous / confused, night, offline, boot
@@ -64,6 +65,11 @@ shot "fun_fish_play_en" --fixture "$FX/1_ok.json" --tool arcade --lang en --knob
 shot "fun_wheel" --fixture "$FX/1_ok.json" --tool arcade --knob 'turn:1;wait:400;click;wait:500'
 shot "fun_wheel_spin" --fixture "$FX/1_ok.json" --tool arcade --knob 'turn:1;wait:400;click;wait:500;turn:8;wait:600'
 shot "fun_wheel_done_en" --fixture "$FX/1_ok.json" --tool arcade --lang en --knob 'turn:1;wait:400;click;wait:500;turn:8;wait:6000'
+shot "cc_1_zh" --fixture "$FX/1_ok.json" --cc --volume 60 --brightness 80
+shot "cc_2_en" --fixture "$FX/1_ok.json" --cc --lang en --volume 20 --brightness 30
+shot "cc_3_muted" --fixture "$FX/1_ok.json" --cc --muted
+shot "cc_4_no_speaker" --fixture "$FX/1_ok.json" --cc --no-speaker --volume 100 --brightness 10
+shot "cc_5_knob" --fixture "$FX/1_ok.json" --cc --knob 'turn:3;wait:100'
 acts=(sleep exercise breakfast class lunch nap code dinner free wash sunbathe)
 for i in "${!acts[@]}"; do
   shot "act_${i}_${acts[$i]}" --fixture "$FX/1_ok.json" --act "$i" --ms 300
@@ -152,6 +158,7 @@ sheet("moods", "mood_", 3)
 sheet("details", "det_", 3)
 sheet("sit", "sit_", 2)
 sheet("fun", "fun_", 5)
+sheet("cc", "cc_", 6)
 sheet("flights", "flight_", 4)
 sheet("calendar", "calendar_", 3)
 sheet("holidays", "holiday_", 4)

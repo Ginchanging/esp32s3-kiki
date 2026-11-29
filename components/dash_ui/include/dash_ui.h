@@ -43,8 +43,14 @@ typedef uint32_t (*dash_ui_action_cb_t)(const dash_action_query_t *query); /* NU
 typedef bool (*dash_ui_wifi_cb_t)(bool direct);
 /* Arcade sounds; the app decides whether the extension's speaker plays them (night, link). */
 typedef void (*dash_ui_sfx_cb_t)(dash_sfx_t sfx);
-/* The fish game's best score or the arcade mute switch changed: persist them. */
-typedef void (*dash_ui_arcade_save_cb_t)(uint32_t fish_best, bool muted);
+/* The fish game's best score changed: persist it. */
+typedef void (*dash_ui_arcade_save_cb_t)(uint32_t fish_best);
+/* Control center (swipe down on the room). Speaker volume 0..100 % (50 = the extension's original
+ * loudness) and the global mute, which the arcade's speaker button shares. Called on every step
+ * while dragging or turning; commit = the change settled: persist it and play a short preview. */
+typedef void (*dash_ui_volume_cb_t)(int volume, bool muted, bool commit);
+/* Screen brightness 10..100 %: apply it live; commit = persist it. */
+typedef void (*dash_ui_brightness_cb_t)(int percent, bool commit);
 
 /* Allocator for pixel-art image buffers; call before dash_ui_create(). The CPU only reads
  * them while blending, so the board keeps even small ones out of internal RAM. */
@@ -133,10 +139,22 @@ dash_sign_mode_t dash_ui_get_sign(void);
  * custom: UTF-8 text for DASH_SIGN_CUSTOM (kept for later; NULL keeps the previous text). */
 void dash_ui_sign_set(dash_sign_mode_t mode, const char *custom);
 
-/* Arcade: sounds, persisted best score / mute, and the custom decision wheel. */
+/* Arcade: sounds (silent while the control center's volume is muted or 0), the persisted best
+ * score, and the custom decision wheel. */
 void dash_ui_set_sfx_cb(dash_ui_sfx_cb_t cb);
 void dash_ui_set_arcade_save_cb(dash_ui_arcade_save_cb_t cb);
-void dash_ui_arcade_restore(uint32_t fish_best, bool muted);
+void dash_ui_arcade_restore(uint32_t fish_best);
+
+/* Control center: brightness and volume levels. restore sets them without callbacks. */
+void dash_ui_set_volume_cb(dash_ui_volume_cb_t cb);
+void dash_ui_set_brightness_cb(dash_ui_brightness_cb_t cb);
+void dash_ui_levels_restore(int brightness, int volume, bool muted);
+void dash_ui_set_brightness(int percent);      /* changed elsewhere (serial): display only */
+void dash_ui_set_volume(int volume, bool muted); /* serial VOL: reported as a commit */
+int dash_ui_get_volume(bool *muted);
+/* Opens (on the room, never over a tool or an update) or closes the panel. */
+void dash_ui_cc_show(bool open);
+bool dash_ui_cc_is_open(void);
 /* Comma-separated UTF-8 options (2..8, each up to 23 bytes) for the wheel's custom set;
  * NULL or "" removes it. Returns the number of options kept (0 = removed/invalid). */
 int dash_ui_wheel_set_custom(const char *csv);

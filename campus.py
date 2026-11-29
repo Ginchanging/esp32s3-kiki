@@ -252,6 +252,8 @@ def show_message(line):
         if "udp" in fields:
             service = "已监听" if fields["udp"] == "1" else f"未监听，错误码 {fields.get('udp_err')}"
             print(f"  外设服务 {service} · 已回包 {fields.get('replies', '0')} 次", flush=True)
+        if "volume" in fields:
+            print(f"  喇叭音量 {fields['volume']}%（50% = 原来的音量）", flush=True)
         if fields.get("temp_age_ms") == "4294967295":
             print("  SHT30 暂无有效读数", flush=True)
         else:
@@ -280,6 +282,10 @@ def show_message(line):
             selected = "等待配对"
         print(f"主板 · {selected} · 副板响应 {fields.get('replies')} 次 · 超时 {fields.get('timeouts')} 次 · "
               f"最大往返 {fields.get('max_rtt_ms')} ms", flush=True)
+        if "volume" in fields:
+            volume = "未设置" if fields["volume"] == "-1" else f"{fields['volume']}%"
+            print(f"  喇叭音量 {volume} · 音量包已发 {fields.get('volume_sent')} 次 · "
+                  f"音效已发 {fields.get('sfx_sent')} 次", flush=True)
     else:
         print(line, flush=True)
 
@@ -530,7 +536,7 @@ def main():
     parser.add_argument("action", choices=("flash", "setup", "status", "scan", "retry", "clear",
                                            "dash", "token", "bemfa", "lang", "demo", "muse",
                                            "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit",
-                                           "music", "cover", "sign", "wheel",
+                                           "music", "cover", "sign", "wheel", "vol", "cc",
                                            "ext-flash", "ext-setup", "ext-ap", "ext-status", "ext-pair",
                                            "ext-campus", "ext-hotspot", "ext-resume", "ext-tone",
                                            "ext-song", "ext-sfx"))
@@ -627,6 +633,16 @@ def main():
                 if value not in ("demo", "off"):
                     raise ValueError("用法：cover demo|off（带 DEMO 标记的演示封面）")
                 return 0 if any(r.startswith("cover ") for r in device.request("COVER " + value)) else 1
+            if args.action == "vol":
+                value = (args.value or "").strip()
+                if not (value in ("mute", "unmute") or (value.isdigit() and 0 <= int(value) <= 100)):
+                    raise ValueError("用法：vol 0..100|mute|unmute（50 = 原来的音量）")
+                return 0 if any(r.startswith("vol request=") for r in device.request("VOL " + value)) else 1
+            if args.action == "cc":
+                value = (args.value or "open").strip()
+                if value not in ("open", "close"):
+                    raise ValueError("用法：cc open|close（首页下拉的控制中心）")
+                return 0 if any(r.startswith("cc ") for r in device.request("CC " + value)) else 1
             if args.action == "sign":
                 mode, _, text = (args.value or "").strip().partition(" ")
                 if mode == "custom":

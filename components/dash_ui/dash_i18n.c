@@ -429,6 +429,12 @@ static const char *const table[S_COUNT][2] = {
     [S_WHEEL_SET_BREAK] = {"Break", "休息做什么"},
     [S_WHEEL_SET_LUCK] = {"Fortune", "抽签"},
     [S_WHEEL_SET_CUSTOM] = {"Custom", "自定义"},
+    [S_CC_BRIGHTNESS] = {"Brightness", "亮度"},
+    [S_CC_VOLUME] = {"Volume", "音量"},
+    [S_CC_MUTE] = {"Mute", "静音"},
+    [S_CC_MUTED] = {"Muted", "已静音"},
+    [S_CC_SPEAKER_ON] = {"Speaker on", "副板已连接"},
+    [S_CC_SPEAKER_OFF] = {"No speaker", "副板未连接"},
 };
 
 void dash_i18n_set(dash_lang_t lang)

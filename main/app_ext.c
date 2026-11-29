@@ -29,6 +29,9 @@ static atomic_uint replies, timeouts, max_rtt_ms;
 static atomic_uint radar_gaps; /* polls that missed radar samples the extension no longer held */
 static atomic_uint pending_sfx; /* latest arcade sound to send (dash_sfx_t), 0 = none */
 static atomic_uint sfx_sent;
+static atomic_int volume_pct = -1; /* control center volume, -1 = not restored yet */
+static atomic_bool volume_dirty;
+static atomic_uint volume_sent;
 static TaskHandle_t ext_task_handle;
 static SemaphoreHandle_t handoff_lock;
 static uint8_t main_mac[6];
@@ -430,6 +433,7 @@ static void consume_reply(ext_reports_t *reports, const kiki_ext_reply_t *reply,
 {
     uint32_t boot = ntohl(reply->boot_id);
     if (!reports->seen || reports->boot != boot) {
+        atomic_store(&volume_dirty, true); /* a (re)started extension is back at its default */
         /* A restarted extension numbers its samples afresh. The stay itself survives:
          * the desk timer ends it only after DASH_SIT_LEAVE_MS without a seated reading. */
         *reports = (ext_reports_t){.boot = boot, .seen = true};
@@ -468,6 +472,27 @@ void app_ext_play_sfx(int sfx)
     xTaskNotifyGive(ext_task_handle);
 }
 
+void app_ext_set_volume(int pct)
+{
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    atomic_store(&volume_pct, pct);
+    atomic_store(&volume_dirty, true);
+    if (ext_task_handle) xTaskNotifyGive(ext_task_handle);
+}
+
+/* One-way like a sound; sent before one, so a preview tick already plays at the new level. */
+static void send_volume(int fd)
+{
+    int pct = atomic_load(&volume_pct);
+    if (fd < 0 || pct < 0 || !atomic_exchange(&volume_dirty, false)) return;
+    const kiki_ext_request_t request = {
+        .magic = htonl(KIKI_EXT_MAGIC), .nonce = esp_random(),
+        .command = htonl(KIKI_EXT_VOLUME + (unsigned)pct / KIKI_EXT_VOLUME_STEP),
+    };
+    if (send(fd, &request, sizeof(request), MSG_DONTWAIT) == sizeof(request)) atomic_fetch_add(&volume_sent, 1);
+    else atomic_store(&volume_dirty, true);
+}
+
 /* Fire and forget on the poll socket: the extension never answers a sound. */
 static void send_sfx(int fd)
 {
@@ -484,12 +509,13 @@ void app_ext_task(void *arg)
     bool remote = false;
     ext_reports_t reports = {0};
     int fd = -1;
-    uint64_t next_wifi = 0, next_info = 0, last_reply_ms = 0, link_up_ms = 0, next_cycle = 0;
+    uint64_t next_wifi = 0, next_info = 0, last_reply_ms = 0, link_up_ms = 0, next_cycle = 0, next_volume = 0;
     unsigned generation = 0, replies_seen = 0;
-    bool info_linked = false;
+    bool info_linked = false, speaker = false;
     ext_task_handle = xTaskGetCurrentTaskHandle();
     for (;;) {
         /* Sounds go out as soon as they are asked for; the 200 ms poll cycle keeps its pace. */
+        send_volume(fd);
         send_sfx(fd);
         uint64_t cycle_now = esp_timer_get_time() / 1000;
         if (cycle_now < next_cycle) {
@@ -541,6 +567,16 @@ void app_ext_task(void *arg)
             replies_seen = atomic_load(&replies);
             last_reply_ms = now;
         }
+        if (fd >= 0 && now >= next_volume) { /* one-way, so repeat it in case a packet was lost */
+            next_volume = now + 5000;
+            atomic_store(&volume_dirty, true);
+        }
+        bool heard_recently = remote && last_reply_ms && now - last_reply_ms < 3000;
+        if (heard_recently != speaker) { /* the control center's speaker line */
+            speaker = heard_recently;
+            app_lock()->ext_link = speaker;
+            app_unlock(true);
+        }
         if (remote && atomic_load(&gateway) && now >= next_wifi) {
             next_wifi = now + 2000;
             poll_wifi();
@@ -577,11 +613,12 @@ bool app_ext_command(const char *line)
         app_wifi_get_status(&status);
         printf(CAMPUS_USB_PREFIX "ext role=dashboard selected=%d connected=%d direct=%d paired=%d phase=%d "
                "clients_valid=%d clients=%u upstream=%d replies=%u timeouts=%u max_rtt_ms=%u "
-               "radar_gaps=%u sfx_sent=%u\n",
+               "radar_gaps=%u sfx_sent=%u volume=%d volume_sent=%u\n",
                campus_net_uses_hotspot(), status.online, status.direct, status.paired, status.phase,
                status.list_valid, (unsigned)status.count, status.upstream,
                atomic_load(&replies), atomic_load(&timeouts), atomic_load(&max_rtt_ms),
-               atomic_load(&radar_gaps), atomic_load(&sfx_sent));
+               atomic_load(&radar_gaps), atomic_load(&sfx_sent), atomic_load(&volume_pct),
+               atomic_load(&volume_sent));
         app_ext_ota_print_status(CAMPUS_USB_PREFIX);
         app_sensor_print_status(CAMPUS_USB_PREFIX);
         app_sit_print_status(CAMPUS_USB_PREFIX);

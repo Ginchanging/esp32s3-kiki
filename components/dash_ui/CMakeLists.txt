@@ -8,6 +8,7 @@ set(DASH_UI_SRCS
     dash_sign_ui.c
     dash_music_ui.c
     dash_arcade_ui.c
+    dash_cc_ui.c
     dash_season.c
     dash_ota_ui.c
     dash_i18n.c
