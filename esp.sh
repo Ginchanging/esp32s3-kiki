@@ -22,6 +22,7 @@
 #   ./esp.sh sit [status|on|off|range 120|demo]  LD2402 seat detection and Kiki's stretch reminder
 #   ./esp.sh music "晴天" "周杰伦" | off   test Now Playing locally (real pushes: scripts/now_playing.py)
 #   ./esp.sh cover demo|off        labelled demo cover on the song shown (checks panel colours)
+#   ./esp.sh music-agent install|status|log|restart|uninstall   Mac Now Playing in the background at login
 #   ./esp.sh sign dnd|onair|brb|sleep|off | custom "文字"   full-screen status sign
 #   ./esp.sh wheel "猪脚饭,麻辣烫,拉面" | reset   the decision wheel's custom options
 #   ./esp.sh mirror                live window of the REAL board (frames over USB, click = touch)
@@ -70,6 +71,7 @@ case "$action" in
   sit) campus sit "$*" ;;
   music) if [ $# -ge 2 ]; then campus music "$1 - $2"; else campus music "${1:-off}"; fi ;;
   cover) campus cover "${1:-}" ;;
+  music-agent) scripts/now_playing_agent.sh "${1:-status}" ;;
   sign) campus sign "$*" ;;
   wheel) campus wheel "$*" ;;
   muse-send) python3 scripts/muse_send.py "$@" ;;

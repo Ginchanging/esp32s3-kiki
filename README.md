@@ -194,14 +194,25 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 ## 正在听（Now Playing）
 
 1. 在巴法云「MQTT 设备云」创建主题 `kikimusic`（和 `musealert` 同一个账号）。这个主题的消息不进信箱、不弹窗、不闪灯。
-2. Mac 上运行：
+2. Mac 上**一次性安装后台同步**，以后每次登录自动运行，不用再开终端：
 
    ```sh
-   BEMFA_UID=... python3 scripts/now_playing.py      # 常驻；Ctrl-C 退出时板子立刻停止显示
+   ./esp.sh music-agent install     # 第一次会弹出对话框，粘贴巴法云私钥（只问这一次）
+   ./esp.sh music-agent status      # 看是否在运行和最近日志；log 实时看日志
+   ./esp.sh music-agent uninstall   # 不想要了就卸载
+   ```
+
+   - macOS 不让后台程序读「文稿」文件夹，所以安装时会把脚本、hub 证书和口令复制到 `~/Library/Application Support/KikiNowPlaying`（只有你能读）。改了 `scripts/now_playing.py` 后要再运行一次 `install`。
+   - 第一次读 Apple Music 时，macOS 可能问「python3 想控制“音乐”」，点「好」。
+
+   也可以手动在终端运行：
+
+   ```sh
+   python3 scripts/now_playing.py                    # 常驻；Ctrl-C 退出时板子立刻停止显示
    python3 scripts/now_playing.py --once --dry-run   # 只打印要发的内容，不发送
    ```
 
-   不设 `BEMFA_UID` 时会隐藏输入私钥。脚本只在切歌、播放/暂停时推送，播放中每 4 分钟续一次；Mac 合盖或脚本停止后，板子在歌曲结束（不知道时长时 6 分钟）后自动恢复作息。
+   第一次会隐藏输入私钥，推送成功后私钥保存在 `server/secrets/bemfa_uid`（只有你能读，不进 git），以后不再询问。私钥换了，删掉这个文件即可。后台同步和手动运行不要同时开。脚本只在切歌、播放/暂停时推送，播放中每 4 分钟续一次；Mac 合盖或脚本停止后，板子在歌曲结束（不知道时长时 6 分钟）后自动恢复作息。
 3. 播放器：Apple Music 和 Spotify 直接支持。网易云、QQ 音乐、浏览器等要先 `brew install media-control`，脚本会自动改用它读取系统「正在播放」。
 4. iPhone：快捷指令没有「切歌时」自动化，只能手动运行。做法和上面的 iPhone 通知一样，`topic` 改成 `kikimusic`，`msg` 填「歌名 - 歌手」纯文本（或 `stop` 停止）。iPhone 推送不带封面。
 

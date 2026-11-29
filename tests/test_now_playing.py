@@ -2,10 +2,16 @@
 import hashlib
 import importlib.util
 import json
+import io
+import os
 import shutil
+import stat
 import struct
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("now_playing", ROOT / "scripts" / "now_playing.py")
@@ -118,6 +124,99 @@ class CoverTest(unittest.TestCase):
         for now in (0, 5, 10, 20, 30, 40, 50):
             self.assertIsNone(covers.lookup(song, now=now))
         self.assertEqual(len(tries), np.COVER_TRIES)
+
+
+class UidTest(unittest.TestCase):
+    """The Bemfa UID is asked once and remembered only after Bemfa accepted it."""
+
+    def run_once(self, path, typed="", accepted=True):
+        sent = []
+
+        def send(uid, topic, msg, dry_run):
+            sent.append(uid)
+            return accepted
+        ask = mock.Mock(return_value=typed)
+        argv = ["now_playing.py", "--once", "--no-cover", "--uid-file", str(path)]
+        with mock.patch.object(np, "send", send), mock.patch.object(np, "ask_uid", ask), \
+                mock.patch.object(np, "now_playing", lambda: {"playing": False}), \
+                mock.patch.object(np.sys, "argv", argv), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = np.main()
+        return code, sent, ask.call_count
+
+    def test_asked_once_then_remembered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "secrets" / "bemfa_uid"
+            self.assertEqual(self.run_once(path, typed="wrong-uid", accepted=False), (1, ["wrong-uid"], 1))
+            self.assertFalse(path.exists())  # a rejected UID is not kept
+            self.assertEqual(self.run_once(path, typed="good-uid"), (0, ["good-uid"], 1))
+            self.assertEqual(path.read_text().strip(), "good-uid")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(self.run_once(path, typed="never-asked"), (0, ["good-uid"], 0))
+
+    def test_cancelled_dialog_exits_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bemfa_uid"
+            self.assertEqual(self.run_once(path, typed=""), (0, [], 1))  # exit 0: launchd does not restart it
+            self.assertFalse(path.exists())
+
+    def test_dialog_when_not_in_a_terminal(self):
+        ran = []
+
+        def run(cmd, **kw):
+            ran.append(cmd[0])
+            return mock.Mock(returncode=0, stdout="uid-from-dialog\n")
+        with mock.patch.object(np.sys.stdin, "isatty", lambda: False), mock.patch.object(np.subprocess, "run", run):
+            self.assertEqual(np.ask_uid(), "uid-from-dialog")
+        self.assertEqual(ran, ["osascript"])
+
+    def test_save_tightens_an_existing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "uid"
+            path.write_text("old")
+            os.chmod(path, 0o644)
+            np.save_secret(path, "new")
+            self.assertEqual((np.read_secret(path), stat.S_IMODE(path.stat().st_mode)), ("new", 0o600))
+            self.assertEqual(np.read_secret(Path(tmp) / "missing"), "")
+
+
+class AppleScriptTest(unittest.TestCase):
+    """Polling Apple Music costs its UI thread: three questions per poll, details only on a new track."""
+
+    def test_details_only_for_a_new_track(self):
+        scripts, replies = [], {"state": "playing\nID1\n12,5", "detail": "晴天\n周杰伦\n269.0"}
+
+        def run(cmd, **kw):
+            if cmd[0] == "pgrep":
+                return mock.Mock(returncode=0 if cmd[-1] == "Music" else 1)
+            kind = "state" if "player state" in cmd[-1] else "detail"
+            scripts.append(kind)
+            return mock.Mock(returncode=0, stdout=replies[kind] + "\n")
+        np._tracks.clear()
+        with mock.patch.object(np.subprocess, "run", run):
+            song = np.from_applescript()
+            self.assertEqual(song, {"playing": True, "title": "晴天", "artist": "周杰伦", "duration": 269,
+                                    "elapsed": 12, "app": "Music"})
+            self.assertEqual(np.from_applescript()["elapsed"], 12)
+            self.assertEqual(scripts, ["state", "detail", "state"])  # the second poll asked no details
+            replies.update(state="paused\nID2\n0", detail="夜曲\n周杰伦\n226")
+            self.assertEqual(np.from_applescript()["title"], "夜曲")
+            replies["state"] = ""  # stopped
+            self.assertEqual(np.from_applescript(), {"playing": False})
+        np._tracks.clear()
+
+
+class MediaControlCoverTest(unittest.TestCase):
+    def test_waits_for_artwork_without_using_up_tries(self):
+        px, fetched = bytes(np.COVER_BYTES), []
+        covers = np.Covers(token="t", uploader=lambda hub, token, data: np.cover_id(data),
+                           fetch=lambda song: fetched.append(song["art"]) or px)
+        song = {"title": "A", "artist": "", "art": None}  # media-control, artwork not there yet
+        for now in range(0, 60, 2):
+            self.assertIsNone(covers.lookup(song, now=now))
+        self.assertEqual(fetched, [])
+        song["art"] = "base64"
+        self.assertEqual(covers.lookup(song, now=62), np.cover_id(px))
+        self.assertEqual(fetched, ["base64"])
 
 
 class PayloadTest(unittest.TestCase):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Push the Mac's Now Playing to Kiki's board through the Bemfa topic "kikimusic".
 
-  BEMFA_UID=... python3 scripts/now_playing.py            # keep running (Ctrl-C clears the board)
+  python3 scripts/now_playing.py                          # keep running (Ctrl-C clears the board)
   python3 scripts/now_playing.py --once                    # push the current song once
   python3 scripts/now_playing.py --dry-run                 # print payloads, send nothing
   python3 scripts/now_playing.py --once --dry-run --save-cover c.rgb565   # preview a cover in the simulator
@@ -18,10 +18,12 @@ Covers: Bemfa cannot carry an image, so the script converts the cover to 200x200
 macOS's sips, uploads it to the hub (pinned certificate, token server/secrets/music_token) and
 puts only its id ("c") in the push; the board downloads it from the hub. Without a token or a
 cover the board shows its vinyl. Song titles never reach the hub.
-The Bemfa UID comes from $BEMFA_UID, --uid-file, or a hidden prompt, and is never printed.
+The Bemfa UID comes from --uid-file, $BEMFA_UID, server/secrets/bemfa_uid, or a hidden prompt;
+a typed UID is saved there (mode 0600, git-ignored) after the first successful push. Never printed.
 """
 import argparse
 import base64
+import functools
 import getpass
 import hashlib
 import http.client
@@ -42,7 +44,8 @@ from pathlib import Path
 
 API = "https://apis.bemfa.com/va/postJsonMsg"
 HEARTBEAT_S = 240
-POLL_S = 2.0
+POLL_S = 2.0              # media-control reads the system's Now Playing: no load on the player
+APPLESCRIPT_POLL_S = 6.0  # every AppleScript question is answered on the player's UI thread
 MIN_GAP_S = 3.0  # Bemfa is a shared free service: never push faster than this
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +53,7 @@ HUB = "https://8.138.138.222:8443"  # DASH_HUB_BASE in main/app.h
 HUB_CN = "esp-dash.local"           # the name in the pinned self-signed certificate
 HUB_CA = ROOT / "server" / "certs" / "hub.pem"
 TOKEN_FILE = ROOT / "server" / "secrets" / "music_token"
+UID_FILE = ROOT / "server" / "secrets" / "bemfa_uid"  # remembered after the first successful push
 COVER = 200  # dash_cover.h: DASH_COVER_W x DASH_COVER_H RGB565, little endian
 COVER_BYTES = COVER * COVER * 2
 REUPLOAD_S = 3600     # the hub keeps covers in memory only: upload again after an hour
@@ -60,18 +64,24 @@ ART_MAX = 8 * 1024 * 1024
 
 # One script per player, run only while that player is running: AppleScript resolves an
 # app's terms when it compiles, so naming an app that is not installed breaks the whole script.
+# Each property read is one Apple Event the player handles on its UI thread (polling hard made
+# Apple Music stop taking keystrokes), so a poll asks three things and the title, artist and
+# duration only when the track id changes.
 PLAYERS = {
-    "Music": "duration of current track",
-    "Spotify": "(duration of current track) / 1000",
+    "Music": ("persistent ID of current track", "duration of current track"),
+    "Spotify": ("id of current track", "(duration of current track) / 1000"),
 }
-PLAYER_SCRIPT = """
+STATE_SCRIPT = """
 tell application "{app}"
-    if player state is playing or player state is paused then
-        return (player state as text) & linefeed & name of current track & linefeed & artist of current track & linefeed & ({duration}) & linefeed & player position
-    end if
+    set s to player state
+    if s is playing or s is paused then return (s as text) & linefeed & ({track_id}) & linefeed & player position
 end tell
 return ""
 """
+DETAIL_SCRIPT = """
+tell application "{app}" to return name of current track & linefeed & artist of current track & linefeed & ({duration})
+"""
+_tracks = {}  # app -> (track id, title, artist, duration)
 MUSIC_ART_SCRIPT = """
 on run argv
     tell application "Music"
@@ -103,7 +113,8 @@ def from_media_control():
     if not tool:
         return None
     try:
-        out = subprocess.run([tool, "get"], capture_output=True, text=True, timeout=5).stdout.strip()
+        # --now adds elapsedTimeNow; plain elapsedTime is the position at the last play/seek
+        out = subprocess.run([tool, "get", "--now"], capture_output=True, text=True, timeout=5).stdout.strip()
         info = json.loads(out) if out else None
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         return None
@@ -116,20 +127,28 @@ def from_media_control():
             "art": art if isinstance(art, str) and art else None}
 
 
+def osa(script):
+    return subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5).stdout
+
+
 def from_applescript():
-    for app, duration in PLAYERS.items():
+    for app, (track_id, duration) in PLAYERS.items():
         if subprocess.run(["pgrep", "-xq", app]).returncode != 0:
             continue  # not running: never launch it
         try:
-            out = subprocess.run(["osascript", "-e", PLAYER_SCRIPT.format(app=app, duration=duration)],
-                                 capture_output=True, text=True, timeout=5).stdout
+            state = osa(STATE_SCRIPT.format(app=app, track_id=track_id)).rstrip("\n").split("\n")
+            if len(state) < 3:
+                continue
+            known = _tracks.get(app)
+            if not known or not state[1] or known[0] != state[1]:
+                detail = osa(DETAIL_SCRIPT.format(app=app, duration=duration)).rstrip("\n").split("\n")
+                if len(detail) < 3 or not detail[0]:
+                    continue
+                known = _tracks[app] = (state[1], detail[0], detail[1], number(detail[2].replace(",", ".")))
         except (OSError, subprocess.SubprocessError):
             continue
-        lines = out.rstrip("\n").split("\n")
-        if len(lines) >= 5 and lines[1]:
-            return {"playing": lines[0] == "playing", "title": lines[1], "artist": lines[2],
-                    "duration": number(lines[3].replace(",", ".")), "elapsed": number(lines[4].replace(",", ".")),
-                    "app": app}
+        return {"playing": state[0] == "playing", "title": known[1], "artist": known[2], "duration": known[3],
+                "elapsed": number(state[2].replace(",", ".")), "app": app}
     return {"playing": False}
 
 
@@ -252,10 +271,10 @@ def cover_id(px):
     return hashlib.sha256(px).hexdigest()[:16]
 
 
-def upload(hub, token, px):
+def upload(hub, token, px, ca=HUB_CA):
     parts = urllib.parse.urlsplit(hub)
     host, port = parts.hostname, parts.port or 443
-    ctx = ssl.create_default_context(cafile=str(HUB_CA))
+    ctx = ssl.create_default_context(cafile=str(ca))
 
     class Conn(http.client.HTTPSConnection):
         def connect(self):
@@ -292,7 +311,11 @@ class Covers:
             if len(self.songs) >= 16:
                 self.songs.clear()
             entry = self.songs[key] = [None, 0, None]
-        if entry[0] is None and entry[1] < COVER_TRIES and (entry[2] is None or now - entry[2] >= COVER_RETRY_S):
+        # media-control carries the artwork in every reading ("art", often a moment after the
+        # title), so waiting for it is free; AppleScript asks the player, so it tries a few times.
+        free = "art" in song
+        due = song.get("art") if free else entry[2] is None or now - entry[2] >= COVER_RETRY_S
+        if entry[0] is None and entry[1] < COVER_TRIES and due:
             entry[1], entry[2] = entry[1] + 1, now
             try:
                 entry[0] = self.fetch(song)
@@ -347,6 +370,41 @@ def payload(song, cover=None):
     return msg
 
 
+def read_secret(path):
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def save_secret(path, value):
+    """Writes a secret only this user can read (mode 0600), also over an existing file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(value + "\n")
+    os.chmod(path, 0o600)
+
+
+UID_DIALOG = """
+display dialog "Kiki 听歌同步：请粘贴巴法云私钥 UID（只保存在这台 Mac 上）" default answer "" with hidden answer ¬
+    with title "Kiki" buttons {"取消", "保存"} default button "保存" cancel button "取消"
+return text returned of result
+"""
+
+
+def ask_uid():
+    """A hidden prompt in a terminal; a macOS dialog when started in the background (launchd)."""
+    if sys.stdin.isatty():
+        return getpass.getpass("巴法云私钥 UID（隐藏输入，推送成功后会记住）：").strip()
+    try:
+        out = subprocess.run(["osascript", "-e", UID_DIALOG], capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
 def send(uid, topic, msg, dry_run):
     text = json.dumps(msg, ensure_ascii=False, separators=(",", ":"))
     if dry_run:
@@ -374,20 +432,27 @@ def main():
     p.add_argument("--once", action="store_true", help="push the current state once and exit")
     p.add_argument("--dry-run", action="store_true", help="print the payloads instead of sending them")
     p.add_argument("--topic", default="kikimusic")
-    p.add_argument("--uid-file")
+    p.add_argument("--uid-file", help=f"file holding the Bemfa UID (default: {UID_FILE})")
     p.add_argument("--no-cover", action="store_true", help="never send covers (the board shows its vinyl)")
     p.add_argument("--hub", default=HUB, help="hub that keeps the covers (default: %(default)s)")
     p.add_argument("--hub-token-file", default=str(TOKEN_FILE), help="cover upload token (default: %(default)s)")
+    p.add_argument("--hub-ca", default=str(HUB_CA), help="the hub's pinned certificate (default: %(default)s)")
     p.add_argument("--save-cover", metavar="PATH", help="also write each converted cover (200x200 RGB565) here")
     args = p.parse_args()
 
-    uid = ""
+    uid_file = Path(args.uid_file) if args.uid_file else UID_FILE
+    uid, typed, from_file = "", False, False
     if not args.dry_run:
-        uid = os.environ.get("BEMFA_UID", "")
-        if args.uid_file:
-            uid = Path(args.uid_file).read_text(encoding="utf-8").strip()
+        uid = "" if args.uid_file else os.environ.get("BEMFA_UID", "").strip()
         if not uid:
-            uid = getpass.getpass("巴法云私钥 UID（隐藏输入）：").strip()
+            uid = read_secret(uid_file)
+            from_file = bool(uid)
+        if not uid:
+            uid = ask_uid()
+            typed = bool(uid)
+            if not uid:
+                print("没有巴法云私钥，退出。", file=sys.stderr, flush=True)
+                return 0  # a clean exit: launchd does not ask again until the next login
     if not shutil.which("media-control"):
         print("提示：没装 media-control，只能读到 Apple Music / Spotify（brew install media-control 可支持网易云、QQ 音乐）。",
               file=sys.stderr, flush=True)
@@ -400,14 +465,30 @@ def main():
         if not token:
             print(f"提示：没有 {args.hub_token_file}，不上传封面，板子显示黑胶（设置方法见 README「正在听」）。",
                   file=sys.stderr, flush=True)
-    covers = Covers(enabled=not args.no_cover, hub=args.hub, token=token, dry_run=args.dry_run, save=args.save_cover)
+    covers = Covers(enabled=not args.no_cover, hub=args.hub, token=token, dry_run=args.dry_run, save=args.save_cover,
+                    uploader=functools.partial(upload, ca=args.hub_ca))
+    state = {"typed": typed, "hinted": False}
+
+    def push(msg):
+        ok = send(uid, args.topic, msg, args.dry_run)
+        if ok and state["typed"]:  # Bemfa accepted it: remember the UID
+            state["typed"] = False
+            try:
+                save_secret(uid_file, uid)
+                print(f"私钥已保存到 {uid_file}（只有你能读，不进 git），下次不用再输入。", flush=True)
+            except OSError as error:
+                print(f"私钥没能保存：{error}", file=sys.stderr, flush=True)
+        elif not ok and from_file and not state["hinted"]:
+            state["hinted"] = True
+            print(f"私钥读自 {uid_file}；如果换了私钥，删掉这个文件再运行，会重新询问。", file=sys.stderr, flush=True)
+        return ok
 
     if args.once:
         song = now_playing()
-        return 0 if send(uid, args.topic, payload(song, covers.lookup(song)), args.dry_run) else 1
+        return 0 if push(payload(song, covers.lookup(song))) else 1
 
     def stop(*_):
-        send(uid, args.topic, {"v": 1, "p": 0}, args.dry_run)  # the board stops at once
+        push({"v": 1, "p": 0})  # the board stops at once
         sys.exit(0)
 
     signal.signal(signal.SIGINT, stop)
@@ -420,9 +501,9 @@ def main():
         now = time.monotonic()
         due = key != last_key or (song.get("playing") and now - last_sent >= HEARTBEAT_S)
         if due and now - last_sent >= MIN_GAP_S:
-            if send(uid, args.topic, payload(song, cover), args.dry_run):
+            if push(payload(song, cover)):
                 last_key, last_sent = key, now
-        time.sleep(POLL_S)
+        time.sleep(POLL_S if shutil.which("media-control") else APPLESCRIPT_POLL_S)
 
 
 if __name__ == "__main__":
