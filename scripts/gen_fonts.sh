@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generate the dashboard's LVGL fonts from Noto Sans SC (SIL OFL 1.1).
-#   dash_font_zh16  : GB2312 level-1 (3755 common chars) + every UI char + ASCII, 16px
+#   dash_font_zh16  : all of GB2312 (hanzi levels 1+2, symbols, kana) + every UI char + ASCII, 16px
 #                     -> Chinese UI body text and Muse messages (any UI language)
 #   dash_font_zh12  : only the UI's own Chinese chars + ASCII, 12px (small labels)
 #   dash_font_zh20  : only the UI's own Chinese chars + ASCII, 20px (titles)
@@ -43,7 +43,9 @@ if mihome.exists():
 punct = set("，。！？：；、“”‘’（）【】《》…—·～￥％＋－×÷℃°")
 ui |= punct
 gb = set()
-for hi in range(0xB0, 0xD8):
+# All of GB2312: symbol rows (punctuation, full-width forms, kana) and both hanzi levels,
+# so song titles and messages rarely fall back to boxes.
+for hi in list(range(0xA1, 0xAA)) + list(range(0xB0, 0xF8)):
     for lo in range(0xA1, 0xFF):
         try:
             gb.add(bytes([hi, lo]).decode("gb2312"))
@@ -52,7 +54,7 @@ for hi in range(0xB0, 0xD8):
 full = sorted(gb | ui)
 (fonts / "chars_ui.txt").write_text("".join(sorted(ui)), encoding="utf-8")
 (fonts / "chars_full.txt").write_text("".join(full), encoding="utf-8")
-print(f"ui chars: {len(ui)}  full set: {len(full)} (GB2312 L1: {len(gb)})")
+print(f"ui chars: {len(ui)}  full set: {len(full)} (GB2312: {len(gb)})")
 PY
 
 UI_CHARS="$(cat "$FONTS/chars_ui.txt")"

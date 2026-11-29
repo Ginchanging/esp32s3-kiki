@@ -11,7 +11,8 @@ LV_FONT_DECLARE(dash_font_zh12)
 LV_FONT_DECLARE(dash_font_zh16)
 LV_FONT_DECLARE(dash_font_zh20)
 
-enum { ICON_SIZE = 16, CARD_W = 106, CARD_H = 82, SEGMENTS = 6, SEGMENT_W = 33 };
+enum { ICON_SIZE = 16, CARD_W = 106, CARD_H = 52, CARD_X = 10, CARD_DX = 114, CARD_Y = 34, CARD_DY = 60,
+       SEGMENTS = 6, SEGMENT_W = 33, MENU_FOCUS_MS = 10000 };
 
 /* One silhouette per tool at native pixel scale. q is the chair's radar echo. */
 static const char pixels[DASH_TOOL_COUNT][ICON_SIZE][ICON_SIZE + 1] = {
@@ -39,13 +40,41 @@ static const char pixels[DASH_TOOL_COUNT][ICON_SIZE][ICON_SIZE + 1] = {
         "...hhhhhwphhp...", "....hhhhhhhpp...", ".....hhhhpp.....", "......hhpp......",
         ".......hp.......", "................", "................", "................",
     },
+    [DASH_TOOL_ARCADE] = {
+        "................", "................", "................", "....aaaaaaaa....",
+        "..aaAAAAAAAAaa..", ".aAAAAAAAAAAAAa.", ".aAAwAAAAAAyAAa.", ".aAwwwAAAAoAyAa.",
+        ".aAAwAAAAAAoAAa.", ".aAAAAAAAAAAAAa.", ".aAAAAaaaaAAAAa.", ".aAAAa....aAAAa.",
+        "..aaa......aaa..", "................", "................", "................",
+    },
+    [DASH_TOOL_SIGN] = {
+        "................", ".......nn.......", "......k..k......", ".....k....k.....",
+        "....k......k....", "..uuuuuuuuuuuu..", ".uUUUUUUUUUUUUu.", ".uUwwwUwwwwwUUu.",
+        ".uUUUUUUUUUUUUu.", ".uUwwwwwUwwwUUu.", ".uUUUUUUUUUUUUu.", "..uuuuuuuuuuuu..",
+        "................", "................", "................", "................",
+    },
+    [DASH_TOOL_MUSIC] = {
+        "................", "................", ".....vvvvvvvvv..", ".....vVVVVVVVv..",
+        ".....vv.....vv..", ".....vv.....vv..", ".....vv.....vv..", ".....vv.....vv..",
+        ".....vv.....vv..", "..vvvvv..vvvvv..", ".vVVvvv.vVVvvv..", ".vVvvvv.vVvvvv..",
+        "..vvvv...vvvv...", "................", "................", "................",
+    },
+    [DASH_TOOL_WIFI] = {
+        "................", "................", "................", "....BBBBBBBB....",
+        "..BBBBBBBBBBBB..", ".BBB........BBB.", "BB...BBBBBB...BB", "....BBBBBBBB....",
+        "...BB......BB...", "......BBBB......", ".....BBBBBB.....", "................",
+        ".......BB.......", "......BBBB......", ".......BB.......", "................",
+    },
 };
 
 static const dash_str_t names[DASH_TOOL_COUNT] = {
-    [DASH_TOOL_POMODORO] = S_POMO_TITLE,
+    [DASH_TOOL_POMODORO] = S_TOOL_POMO,
     [DASH_TOOL_CALENDAR] = S_TOOL_CALENDAR,
     [DASH_TOOL_SIT] = S_TOOL_SIT,
     [DASH_TOOL_HEALTH] = S_TOOL_HEALTH,
+    [DASH_TOOL_ARCADE] = S_TOOL_ARCADE,
+    [DASH_TOOL_SIGN] = S_TOOL_SIGN,
+    [DASH_TOOL_MUSIC] = S_TOOL_MUSIC,
+    [DASH_TOOL_WIFI] = S_TOOL_WIFI,
 };
 
 static const uint32_t tile_ink[DASH_TOOL_COUNT] = {
@@ -53,9 +82,16 @@ static const uint32_t tile_ink[DASH_TOOL_COUNT] = {
     [DASH_TOOL_CALENDAR] = T_INFO,
     [DASH_TOOL_SIT] = T_GOOD,
     [DASH_TOOL_HEALTH] = 0xC2A7FA,
+    [DASH_TOOL_ARCADE] = 0xB48CFF,
+    [DASH_TOOL_SIGN] = 0xFF8A75,
+    [DASH_TOOL_MUSIC] = 0xC2A7FA,
+    [DASH_TOOL_WIFI] = T_INFO,
 };
 
 static dash_pix_t menu_icons[DASH_TOOL_COUNT];
+static lv_obj_t *menu_cards[DASH_TOOL_COUNT];
+static lv_obj_t *focused_card;
+static lv_timer_t *focus_timer;
 
 static struct {
     lv_obj_t *phase, *elapsed_label, *progress, *reminder, *link, *link_dot, *distance, *range;
@@ -113,6 +149,9 @@ static void draw_icon(dash_pix_t *pic, dash_tool_t tool, int scale, uint32_t ech
         ['B'] = T_INFO, ['b'] = 0x3D6B8E, ['w'] = T_TEXT,
         ['C'] = 0x9EE5C1, ['c'] = 0x64B69A, ['d'] = 0x377461,
         ['H'] = 0xDEC9FF, ['h'] = 0xB48CFF, ['p'] = 0x8056B6,
+        ['A'] = 0xB48CFF, ['a'] = 0x6F4FB0, ['y'] = T_WARN, ['o'] = T_GOOD,
+        ['n'] = 0x9C6B4E, ['k'] = 0x8A8398, ['u'] = 0xE26D5A, ['U'] = 0xFF8A75,
+        ['v'] = 0xC2A7FA, ['V'] = 0xEBDDFF,
     };
     dash_pix_clear(pic, 0);
     for (int y = 0; y < ICON_SIZE; ++y) {
@@ -135,29 +174,67 @@ void dash_tools_ui_create(lv_obj_t *parent)
     bool zh = dash_i18n_get() == DASH_LANG_ZH;
     caption(parent, 10, 3, 220, zh ? &dash_font_zh20 : &lv_font_montserrat_20,
             T_TEXT, LV_TEXT_ALIGN_LEFT, dash_tr(S_TOOLS_TITLE));
-    for (int i = DASH_TOOL_POMODORO; i < DASH_TOOL_WIFI; ++i) {
+    /* Eight 106 x 52 cards (about 19 x 9 mm on the panel), icon left, name right. The grid
+     * ends at y 266 of the 282 px tile, so the menu never scrolls and a vertical swipe
+     * stays free for the room <-> Tools shortcut. */
+    const lv_font_t *font = zh ? &dash_font_zh16 : &lv_font_montserrat_12;
+    const int text_h = lv_font_get_line_height(font);
+    for (int i = DASH_TOOL_POMODORO; i < DASH_TOOL_COUNT; ++i) {
         int index = i - DASH_TOOL_POMODORO;
-        int x = 10 + (index % 2) * 114, y = 39 + (index / 2) * 91;
+        int x = CARD_X + (index % 2) * CARD_DX, y = CARD_Y + (index / 2) * CARD_DY;
         block(parent, x + 2, y + 2, CARD_W, CARD_H, T_SHADOW, T_RADIUS);
-        lv_obj_t *b = block(parent, x, y, CARD_W, CARD_H, T_CARD, T_RADIUS);
+        lv_obj_t *b = menu_cards[i] = block(parent, x, y, CARD_W, CARD_H, T_CARD, T_RADIUS);
         lv_obj_set_style_bg_color(b, lv_color_hex(T_LINE), LV_STATE_PRESSED);
         lv_obj_set_clickable(b, true);
         lv_obj_add_event_cb(b, tool_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         dash_pix_t *icon = &menu_icons[i];
         if (dash_pix_create(icon, b, ICON_SIZE * 2, ICON_SIZE * 2)) {
-            lv_obj_set_pos(icon->img, (CARD_W - ICON_SIZE * 2) / 2, 12);
+            lv_obj_set_pos(icon->img, 8, (CARD_H - ICON_SIZE * 2) / 2);
             draw_icon(icon, (dash_tool_t)i, 2, T_GOOD);
         }
-        caption(b, 2, 53, CARD_W - 4, zh ? &dash_font_zh16 : &lv_font_montserrat_12,
-                tile_ink[i], LV_TEXT_ALIGN_CENTER, dash_tr(names[i]));
+        caption(b, 40, (CARD_H - text_h) / 2, CARD_W - 41, font, tile_ink[i], LV_TEXT_ALIGN_CENTER,
+                dash_tr(names[i]));
     }
-    block(parent, 12, 223, 220, 47, T_SHADOW, T_RADIUS);
-    lv_obj_t *b = block(parent, 10, 221, 220, 47, T_CARD, T_RADIUS);
-    lv_obj_set_style_bg_color(b, lv_color_hex(T_LINE), LV_STATE_PRESSED);
-    lv_obj_set_clickable(b, true);
-    lv_obj_add_event_cb(b, tool_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)DASH_TOOL_WIFI);
-    caption(b, 69, 13, 25, &lv_font_montserrat_20, T_INFO, LV_TEXT_ALIGN_CENTER, LV_SYMBOL_WIFI);
-    caption(b, 105, 13, 76, &lv_font_montserrat_16, T_INFO, LV_TEXT_ALIGN_LEFT, dash_tr(S_TOOL_WIFI));
+}
+
+void dash_menu_focus_clear(void)
+{
+    if (focused_card) {
+        lv_obj_set_style_border_width(focused_card, 0, 0);
+        focused_card = NULL;
+    }
+    if (focus_timer) {
+        lv_timer_delete(focus_timer);
+        focus_timer = NULL;
+    }
+}
+
+static void focus_timeout(lv_timer_t *timer)
+{
+    (void)timer;
+    dash_menu_focus_clear();
+}
+
+void dash_menu_focus_show(lv_obj_t *card)
+{
+    if (!card) return;
+    if (focus_timer) {
+        lv_timer_reset(focus_timer);
+    } else {
+        focus_timer = lv_timer_create(focus_timeout, MENU_FOCUS_MS, NULL);
+        if (!focus_timer) return;
+    }
+    if (focused_card == card) return;
+    if (focused_card) lv_obj_set_style_border_width(focused_card, 0, 0);
+    focused_card = card;
+    lv_obj_set_style_border_color(card, lv_color_hex(T_WARN), 0);
+    lv_obj_set_style_border_width(card, 2, 0);
+}
+
+void dash_tools_ui_focus(dash_tool_t tool)
+{
+    if (tool > DASH_TOOL_NONE && tool < DASH_TOOL_COUNT) dash_menu_focus_show(menu_cards[tool]);
+    else dash_menu_focus_clear();
 }
 
 void dash_ui_set_wifi_cb(dash_ui_wifi_cb_t cb)
@@ -553,5 +630,7 @@ void dash_sit_ui_destroy(void)
 
 void dash_tools_ui_destroy(void)
 {
+    dash_menu_focus_clear();
     for (int i = DASH_TOOL_POMODORO; i < DASH_TOOL_COUNT; ++i) dash_pix_destroy(&menu_icons[i]);
+    memset(menu_cards, 0, sizeof(menu_cards));
 }

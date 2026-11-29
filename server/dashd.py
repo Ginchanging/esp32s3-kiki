@@ -5,6 +5,8 @@
                   GET  /api/device/status   (device token)  -> JSON for the ESP32
                   GET  /api/device/actions  (device token)  -> jobs or steps for a run attempt
                   POST /api/device/mi       (device token)  <- {"dev":"lamp","on":true,"bri":60}
+                  GET  /api/device/music/cover/<id> (device token) -> 200x200 RGB565 Now Playing cover
+                  POST /api/music/cover     (music token)   <- the same 80000 bytes from now_playing.py
                   POST /api/agent/report    (agent token)   <- metrics from other servers
                   polls GitHub Actions for one repository
                   polls Mi Home devices through the local Home Assistant (optional)
@@ -13,11 +15,13 @@
 
 Secrets come from systemd credentials ($CREDENTIALS_DIRECTORY) or --cred-dir:
   hub:   hub.pem, hub.key, device_token, agent_tokens.json ({"name": "token"}), github_token (optional),
-         ha_token + mihome.json (optional: Home Assistant long-lived token and the device list)
+         ha_token + mihome.json (optional: Home Assistant long-lived token and the device list),
+         music_token (optional: lets scripts/now_playing.py upload album covers)
   agent: hub.pem, agent_token
 Settings come from environment variables (see server/README.md).
 """
 import argparse
+import hashlib
 import hmac
 import http.client
 import datetime
@@ -35,6 +39,7 @@ import time
 import urllib.error
 import urllib.request
 import urllib.parse
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # trusted sibling module, also under python -I
@@ -290,6 +295,7 @@ class Hub:
         self.mihome = None  # MiHome when Home Assistant is configured
         self.flights = None  # FlightRadar; independent from dashboard freshness/events
         self.calendar = None  # iCloud via HA; independent from dashboard freshness
+        self.covers = None  # CoverStore when music_token is configured
         self.health = HealthHub(None, {})
         self.device_diagnostics = {}
         self.ota = OTAStore()
@@ -1324,6 +1330,48 @@ def parse_time(s):
     return int(time.mktime(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone)
 
 
+# ---------------------------------------------------------------- Now Playing covers
+
+COVER_BYTES = 200 * 200 * 2  # RGB565, converted on the Mac (scripts/now_playing.py)
+COVER_ID = re.compile(r"[0-9a-f]{16}")
+
+
+class CoverStore:
+    """Album covers pushed by the Mac script, kept in memory only. The id is the first 16 hex
+    digits of the SHA-256 of the pixels, so the board can check what it downloads; titles never
+    reach the hub. Losing the store on restart is fine: the script uploads again."""
+
+    def __init__(self, token, limit=24, ttl=86400):
+        self.token, self.limit, self.ttl = token, limit, ttl
+        self.lock = threading.Lock()
+        self.items = OrderedDict()  # id -> (stored_at, bytes)
+
+    def put(self, data, now=None):
+        if len(data) != COVER_BYTES:
+            raise ValueError("cover size")
+        cid = hashlib.sha256(data).hexdigest()[:16]
+        with self.lock:
+            self.items.pop(cid, None)
+            self.items[cid] = (time.time() if now is None else now, bytes(data))
+            while len(self.items) > self.limit:
+                self.items.popitem(last=False)
+        return cid
+
+    def get(self, cid, now=None):
+        if not COVER_ID.fullmatch(cid or ""):
+            return None
+        now = time.time() if now is None else now
+        with self.lock:
+            item = self.items.get(cid)
+            if not item:
+                return None
+            if now - item[0] > self.ttl:
+                del self.items[cid]
+                return None
+            self.items.move_to_end(cid)
+            return item[1]
+
+
 class TLSServer(ThreadingHTTPServer):
     """TLS handshake runs in the per-connection thread with a timeout, so a
     stalled or scanning client can never block the accept loop."""
@@ -1388,6 +1436,8 @@ def make_handler(hub, device_token, agent_tokens):
             if self.path == "/healthz":
                 return self.send_json(200, {"ok": True})
             path = urllib.parse.urlsplit(self.path)
+            if path.path.startswith("/api/device/music/cover/"):
+                return self.cover_image(path.path.removeprefix("/api/device/music/cover/"))
             if path.path.startswith("/api/device/ota/images/"):
                 return self.ota_image(path.path, hub.ota, "/api/device/ota/images/")
             if path.path.startswith("/api/device/ext-ota/images/"):
@@ -1469,6 +1519,8 @@ def make_handler(hub, device_token, agent_tokens):
                 return self.send_json(200, result)
             if self.path == "/api/device/mi":
                 return self.mi_control()
+            if self.path == "/api/music/cover":
+                return self.cover_upload()
             if self.path != "/api/agent/report":
                 return self.send_json(404, {"error": "not found"})
             token = self.bearer().encode()
@@ -1506,6 +1558,43 @@ def make_handler(hub, device_token, agent_tokens):
                         self.wfile.write(chunk)
                 except (OSError, ssl.SSLError):
                     pass  # an interrupted download never changes the running device slot
+
+        def cover_image(self, cid):
+            if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+                return self.send_json(401, {"error": "unauthorized"})
+            covers = getattr(hub, "covers", None)
+            data = covers.get(cid) if covers else None
+            if data is None:
+                return self.send_json(404, {"error": "cover not found"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (OSError, ssl.SSLError):
+                pass  # the board retries
+
+        def cover_upload(self):
+            covers = getattr(hub, "covers", None)
+            if not covers:
+                return self.send_json(404, {"error": "not found"})
+            if not hmac.compare_digest(self.bearer().encode(), covers.token.encode()):
+                return self.send_json(401, {"error": "unauthorized"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if length != COVER_BYTES:
+                self.close_connection = True  # never read an unexpected body
+                return self.send_json(413 if length > COVER_BYTES else 400, {"error": "cover must be 200x200 RGB565"})
+            data = self.rfile.read(length)
+            try:
+                cid = covers.put(data)
+            except ValueError:
+                return self.send_json(400, {"error": "short cover"})
+            self.send_json(200, {"id": cid})
 
         def mi_control(self):
             if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
@@ -1605,6 +1694,11 @@ def run_hub(args):
         else:
             threading.Thread(target=hub.mihome.loop, daemon=True).start()
             log(f"mihome: {len(hub.mihome.devices)} device(s) via Home Assistant")
+
+    music_token = read_cred(creds, "music_token", required=False)
+    if music_token:
+        hub.covers = CoverStore(music_token)
+        log("music covers: enabled")
 
     flight_conf = read_cred(creds, "flights.json", required=False)
     if flight_conf:

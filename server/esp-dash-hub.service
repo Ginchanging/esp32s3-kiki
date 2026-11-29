@@ -21,6 +21,7 @@ LoadCredential=mihome.json:/etc/esp-dash/mihome.json
 LoadCredential=flights.json:/etc/esp-dash/flights.json
 LoadCredential=calendar.json:/etc/esp-dash/calendar.json
 LoadCredential=health.json:/etc/esp-dash/health.json
+LoadCredential=music_token:/etc/esp-dash/music_token
 DynamicUser=yes
 ProtectSystem=strict
 ProtectHome=yes

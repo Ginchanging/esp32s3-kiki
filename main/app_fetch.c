@@ -13,12 +13,13 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "psa/crypto.h"
 
 extern const char hub_pem_start[] asm("_binary_hub_pem_start");
 
 #define BODY_MAX 8192
 
-static char body[BODY_MAX + 1];
+static char *body; /* fetch task only, also used by the OTA polls */
 
 static void wipe(void *p, size_t n)
 {
@@ -155,6 +156,62 @@ static void mi_control(const char *token, const char *dev, int on, int bri)
     printf("dash: mi %s on=%d bri=%d http=%d ms=%d%s\n", dev, on, bri, status, ms, ok ? "" : " (failed)");
 }
 
+static bool cover_hash_ok(const uint16_t *px, const char *id)
+{
+    uint8_t sum[32];
+    size_t n = 0;
+    char hex[2 * 8 + 1];
+    if (psa_crypto_init() != PSA_SUCCESS ||
+        psa_hash_compute(PSA_ALG_SHA_256, (const uint8_t *)px, DASH_COVER_BYTES, sum, sizeof(sum), &n) != PSA_SUCCESS ||
+        n != sizeof(sum)) {
+        return false;
+    }
+    app_hex(sum, 8, hex); /* the id is the first 16 hex digits */
+    return !memcmp(hex, id, DASH_COVER_ID_LEN);
+}
+
+/* Downloads the cover the current song names, once per id. The UI keeps the last cover, so a
+ * song from the same album needs nothing. Failures back off up to 5 minutes and keep trying
+ * while the song is shown: the Mac script uploads the cover again within the hour. */
+static void fetch_cover(const char *token)
+{
+    static char done[DASH_COVER_ID_LEN + 1], trying[DASH_COVER_ID_LEN + 1];
+    static unsigned attempts;
+    static int64_t next_try_ms;
+    char want[DASH_COVER_ID_LEN + 1] = "";
+    dash_state_t *st = app_lock();
+    if (dash_music_showable(&st->music, time(NULL))) memcpy(want, st->music.cover, sizeof(want));
+    app_unlock(false);
+    if (!want[0] || !strcmp(want, done)) return;
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (strcmp(want, trying)) {
+        memcpy(trying, want, sizeof(trying));
+        attempts = 0;
+        next_try_ms = 0;
+    }
+    if (now_ms < next_try_ms) return;
+    uint16_t *px = app_malloc_prefer_psram(DASH_COVER_BYTES + 1); /* app_hub_json() adds a NUL */
+    int len = 0, http = -1;
+    const char *error = "nomem";
+    if (px) {
+        char url[sizeof(DASH_HUB_COVER_URL) + DASH_COVER_ID_LEN];
+        snprintf(url, sizeof(url), DASH_HUB_COVER_URL "%s", want);
+        http = app_hub_json(url, token, NULL, (char *)px, DASH_COVER_BYTES, &len);
+        error = http != 200 || len != DASH_COVER_BYTES ? "failed" : cover_hash_ok(px, want) ? NULL : "hash";
+    }
+    if (!error) {
+        app_cover_publish(want, px); /* the UI task owns it now */
+        memcpy(done, want, sizeof(done));
+        attempts = 0;
+    } else {
+        heap_caps_free(px);
+        ++attempts;
+        int64_t wait = 10000LL * attempts;
+        next_try_ms = now_ms + (wait > 300000 ? 300000 : wait);
+    }
+    printf("dash: cover %s http=%d bytes=%d\n", error ? error : "ok", http, len);
+}
+
 void fetch_task(void *arg)
 {
     char token[80] = "";
@@ -163,6 +220,7 @@ void fetch_task(void *arg)
     char mi_dev[16];
     int mi_on, mi_bri;
     int64_t next_status = 0, next_flight = 0, next_calendar = 0;
+    int64_t next_body_retry = 0;
     for (;;) {
         if (!campus_net_wait_online(500)) {
             fetch_action_detail(NULL);
@@ -194,12 +252,29 @@ void fetch_task(void *arg)
         }
         warned_no_token = false;
 
+        if (!body) {
+            int64_t now_ms = esp_timer_get_time() / 1000;
+            if (now_ms >= next_body_retry) {
+                body = app_malloc_prefer_psram(BODY_MAX + 1);
+                if (!body) {
+                    next_body_retry = now_ms + DASH_FETCH_PERIOD_MS;
+                    printf("dash: cannot allocate HTTPS response buffer, retrying in 30 s\n");
+                }
+            }
+            if (!body) {
+                fetch_action_detail(NULL);
+                vTaskDelay(pdMS_TO_TICKS(500));
+                continue;
+            }
+        }
+
         app_ota_poll(token, body, BODY_MAX);
         app_ext_ota_poll(token, body, BODY_MAX);
 
         if (app_take_mi_request(mi_dev, sizeof(mi_dev), &mi_on, &mi_bri)) {
             mi_control(token, mi_dev, mi_on, mi_bri);
         }
+        fetch_cover(token);
         int64_t now_ms = esp_timer_get_time() / 1000;
         int32_t day;
         uint16_t offset;

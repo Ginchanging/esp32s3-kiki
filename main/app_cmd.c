@@ -21,6 +21,10 @@
  *                         (NVS dash/lcd_flags, lcd_bl, lcd_mhz; applied live by the UI task)
  *   WIFIPS on|off         Wi-Fi modem-sleep (NVS dash/wifi_ps; off = steadier 3V3 for the screen)
  *   SIT [status|on|off|range <cm>|demo]   desk-presence radar and reminder
+ *   MUSIC <hex>|off       inject a Now Playing payload (JSON or "title - artist", UTF-8)
+ *   COVER demo|off        labelled demo cover for the song shown (checks colours on the panel)
+ *   SIGN off|dnd|onair|brb|sleep | custom <hex>   full-screen status sign (custom text: NVS dash/sign_text)
+ *   WHEEL <hex>|reset     custom decision-wheel options, comma-separated UTF-8 (NVS dash/wheel)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -212,6 +216,58 @@ bool app_cmd_handle(char *line)
         esp_err_t err = app_nvs_set_u32("dash", "led_gpio", gpio);
         app_notify_led_changed();
         printf(P "led gpio=%u saved=%d\n", (unsigned)gpio, err == ESP_OK);
+        return true;
+    }
+    if (!strncmp(line, "MUSIC ", 6)) {
+        char text[DASH_MUSE_TEXT];
+        int n = !strcmp(line + 6, "off") ? snprintf(text, sizeof(text), "off") : unhex(line + 6, text, sizeof(text));
+        bool ok = n > 0 && app_music_arrived(text, (size_t)n, time(NULL), false);
+        printf(P "music %s\n", ok ? "injected=1" : "error=invalid_input");
+        return true;
+    }
+    if (!strcmp(line, "COVER demo") || !strcmp(line, "COVER off")) {
+        app_ui_request(line);
+        printf(P "cover %s\n", line + 6);
+        return true;
+    }
+    if (!strncmp(line, "SIGN ", 5)) {
+        static const char *const modes[] = {"off", "dnd", "onair", "brb", "sleep"};
+        const char *v = line + 5;
+        if (!strncmp(v, "custom ", 7)) {
+            char text[DASH_SIGN_TEXT];
+            if (unhex(v + 7, text, sizeof(text)) <= 0) {
+                printf(P "sign error=invalid_input\n");
+                return true;
+            }
+            esp_err_t err = app_nvs_set_str("dash", "sign_text", text);
+            char req[sizeof(text) + 16];
+            snprintf(req, sizeof(req), "SIGN custom %s", text);
+            app_ui_request(req);
+            printf(P "sign mode=custom saved=%d\n", err == ESP_OK);
+            return true;
+        }
+        for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+            if (!strcmp(v, modes[i])) {
+                app_ui_request(line);
+                printf(P "sign mode=%s\n", v);
+                return true;
+            }
+        }
+        printf(P "sign error=invalid_input\n");
+        return true;
+    }
+    if (!strncmp(line, "WHEEL ", 6)) {
+        char csv[DASH_WHEEL_TEXT] = "";
+        bool reset = !strcmp(line + 6, "reset");
+        if (!reset && unhex(line + 6, csv, sizeof(csv)) <= 0) {
+            printf(P "wheel error=invalid_input\n");
+            return true;
+        }
+        esp_err_t err = reset ? app_nvs_erase("dash", "wheel") : app_nvs_set_str("dash", "wheel", csv);
+        char req[sizeof(csv) + 8];
+        snprintf(req, sizeof(req), "WHEEL %s", csv);
+        app_ui_request(req);
+        printf(P "wheel %s saved=%d\n", reset ? "reset=1" : "set=1", err == ESP_OK);
         return true;
     }
     if (!strncmp(line, "CAT ", 4)) {

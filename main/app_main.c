@@ -30,7 +30,7 @@
  */
 static volatile int wifi_ps = -1; /* -1 = not loaded yet */
 
-static void *json_malloc(size_t size)
+void *app_malloc_prefer_psram(size_t size)
 {
     void *p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     return p ? p : heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -81,9 +81,9 @@ void app_main(void)
     /* Set once, before any JSON-using task starts. Small cJSON nodes would
      * otherwise occupy internal RAM during every status/calendar/TLS overlap.
      * heap_caps_free also handles the internal-RAM fallback safely. */
-    cJSON_Hooks json_hooks = {.malloc_fn = json_malloc, .free_fn = heap_caps_free};
+    cJSON_Hooks json_hooks = {.malloc_fn = app_malloc_prefer_psram, .free_fn = heap_caps_free};
     cJSON_InitHooks(&json_hooks);
-    app_state_init();
+    ESP_ERROR_CHECK(app_state_init());
     app_ota_init();
     app_ext_init();
     app_ext_ota_init();
@@ -94,7 +94,9 @@ void app_main(void)
         .route_switch_allowed = app_wifi_switch_allowed,
     };
     campus_net_start(&hooks);
-    xTaskCreatePinnedToCore(ui_task, "ui", 8192, NULL, 4, NULL, 1);
+    /* 12 KB: opening the music page from a tap peaked at ~8.3 KB (8 KB overflowed); see the
+     * "ui stack low" log line. */
+    xTaskCreatePinnedToCore(ui_task, "ui", 12288, NULL, 4, NULL, 1);
     xTaskCreatePinnedToCore(fetch_task, "fetch", 8192, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(muse_task, "muse", 4096, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(led_task, "led", 3072, NULL, 2, NULL, 1);

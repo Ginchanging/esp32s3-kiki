@@ -533,6 +533,11 @@ dash_led_pattern_t dash_led_pattern(const dash_state_t *st, const dash_led_timer
                : t->agent_kind == DASH_MSG_ATTENTION ? DASH_LED_AGENT_ATTN
                                                      : DASH_LED_AGENT_DONE;
     }
+    /* A status sign is a deliberate choice: it outranks dashboard health (ON AIR must not
+     * turn CI red) but not the few seconds of a new notification. */
+    if (st->sign_mode > DASH_SIGN_OFF && st->sign_mode < DASH_SIGN_COUNT) {
+        return (dash_led_pattern_t)(DASH_LED_SIGN_DND + (st->sign_mode - DASH_SIGN_DND));
+    }
     dash_freshness_t fresh = dash_freshness(st, now_s);
     if (fresh == DASH_FRESH_OFFLINE) {
         return DASH_LED_OFFLINE; /* data can't be trusted; don't show stale red/green */
@@ -600,6 +605,24 @@ void dash_led_color_ex(dash_led_pattern_t p, const dash_led_timers_t *t, int64_t
         *g = (uint8_t)(8 + level * 22 / 1500);
         break;
     }
+    case DASH_LED_SIGN_DND:
+    case DASH_LED_SIGN_BRB:
+    case DASH_LED_SIGN_SLEEP:
+    case DASH_LED_SIGN_CUSTOM: { /* slow breathing between 1/4 and full of each colour */
+        int period = p == DASH_LED_SIGN_DND ? 2400 : 4000;
+        int phase = (int)(now_ms % period);
+        int level = 25 + (phase < period / 2 ? phase : period - phase) * 75 / (period / 2); /* 25..100 % */
+        static const uint8_t rgb[][3] = {{60, 4, 6}, {54, 34, 0}, {18, 6, 34}, {0, 34, 40}};
+        const uint8_t *c = rgb[p == DASH_LED_SIGN_DND ? 0 : p == DASH_LED_SIGN_BRB ? 1 : p == DASH_LED_SIGN_SLEEP ? 2 : 3];
+        *r = (uint8_t)(c[0] * level / 100);
+        *g = (uint8_t)(c[1] * level / 100);
+        *b = (uint8_t)(c[2] * level / 100);
+        break;
+    }
+    case DASH_LED_SIGN_ONAIR:
+        *r = 58;
+        *b = 26;
+        break;
     case DASH_LED_MUSE_FLASH: {
         int64_t elapsed = now_ms - (t->muse_until_ms - 4800);
         bool on = elapsed >= 1800 || ((elapsed / 150) % 2) == 0;

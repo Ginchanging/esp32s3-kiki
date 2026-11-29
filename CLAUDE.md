@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Firmware for an ESP32-S3 N16R8 desk dashboard on the SYSU campus Wi-Fi (WPA2-Enterprise PEAP), starring **Kiki**, an original pixel cat. The seven outer LVGL pages are Kiki's room, GitHub Actions, servers, Tools, mailbox, Mi Home (米家), and overhead flights. Tools opens pomodoro, iCloud agenda, LD2402 desk time, and Apple Health. The UI is bilingual (zh/en).
+Firmware for an ESP32-S3 N16R8 desk dashboard on the SYSU campus Wi-Fi (WPA2-Enterprise PEAP), starring **Kiki**, an original pixel cat. The seven outer LVGL pages are Kiki's room, GitHub Actions, servers, Tools, mailbox, Mi Home (米家), and overhead flights. Tools is a non-scrolling 2x4 grid: pomodoro, iCloud agenda, LD2402 desk time, Apple Health, arcade, status sign, music (Now Playing) and Wi-Fi. The UI is bilingual (zh/en).
 
 The 2.8" ILI9341V + FT6336G screen is wired and driven by `main/app_lcd.c`:
 - `./esp.sh mirror` still streams the same frames to a Mac window; clicks there become touches alongside the real touch panel.
@@ -33,12 +33,16 @@ Everything goes through `./esp.sh`. ESP-IDF v6.1 must be at `~/esp/esp-idf-v6.1`
 ./esp.sh wifips on|off          # Wi-Fi modem-sleep; default off because its current pulses flicker the 3V3 backlight
 ./esp.sh sit [status|on|off|range 120|demo]   # LD2402 desk presence and Kiki's stretch reminder
 ./esp.sh cat diary [week]       # write Kiki's diary / weekly report now
+./esp.sh sign dnd|onair|brb|sleep|off|custom "文字" · wheel "a,b,c"|reset · music "歌名" "歌手"|off · cover demo|off · ext sfx 1..5
+python3 scripts/now_playing.py [--once] [--dry-run] [--no-cover] [--save-cover c.rgb565]   # Mac Now Playing -> Bemfa kikimusic (+ covers via the hub); UID remembered in server/secrets/bemfa_uid
+./esp.sh music-agent install|status|log|restart|uninstall   # the same as a LaunchAgent at login (copies into ~/Library/Application Support/KikiNowPlaying; UID via a macOS dialog)
 
 ./esp.sh sim [fixtures/x.json]  # simulator window (keys listed at top of sim/main.c)
 ./esp.sh sim fixtures/23_sit.json --tool sit   # radar view with synthetic readings
 ./esp.sh shots                  # all simulator screenshots + shots/sheet_*.png contact sheets
 ./build-sim/dash_sim --shot out.bmp --fixture fixtures/1_ok.json --page 2 --lang en \
-    [--act N] [--react N] [--agent done] [--night] [--muse "…"] [--ms 300] \
+    [--act N] [--react N] [--agent done] [--night] [--muse "…"] [--ms 300] [--tool arcade|sign|music] \
+    [--music "歌名 - 歌手"|JSON] [--cover demo|c.rgb565] [--sign dnd|onair|brb|sleep|custom:<text>] \
     [--diary day|week] [--knob click|long|turn:N|hold:N] [--swipe "x0,y0,x1,y1;tap:x,y,n"]   # one screenshot (BMP; `sips -s format png` it)
 cmake -S sim -B build-sim -G Ninja && cmake --build build-sim                # first sim build
 
@@ -68,17 +72,17 @@ Flight tests: `python3 -m unittest discover -s server -p 'test_*.py'` and `ctest
 |---|---|---|
 | campus | `components/campus_net` (derived from the original `campus.c`) | PEAP connect, backoff retry, SNTP, the `@sysu` USB-serial command protocol. Extra commands go through the `on_command` hook into `main/app_cmd.c` |
 | ui | `app_ui.c` + `app_lcd.c` | The **only** task that touches LVGL and the panel. ILI9341 over SPI2 (40 MHz DMA, byte-swapped in place; the DMA-done ISR only gives a semaphore that `flush_wait_cb` takes), FT6336 polled over I2C, LEDC backlight on GPIO7. Also mirror streaming (`@F` RLE+base64 lines over USB) and a touch queue fed by `TOUCH`. Falls back to headless if SPI init fails |
-| fetch | `app_fetch.c` | Every 30 s, HTTPS GET of the hub's `/api/device/status`, with the hub cert pinned (`main/certs/hub.pem`). Also sends Mi Home taps (`app_request_mi`) as `POST /api/device/mi` |
-| muse | `app_muse.c` | Bemfa MQTT over TLS 9503. Topics `musealert` (Muse), `iPhone` (plain-text phone notifications), and `agentalert` (AI-agent pushes from github.com/Ginchanging/agent-bemfa-notify). Per-topic replay dedupe, because Bemfa resends the last message on subscribe |
+| fetch | `app_fetch.c` | Every 30 s, HTTPS GET of the hub's `/api/device/status`, with the hub cert pinned (`main/certs/hub.pem`). Also sends Mi Home taps (`app_request_mi`) as `POST /api/device/mi`, and downloads the Now Playing cover the song names (`fetch_cover`) |
+| muse | `app_muse.c` | Bemfa MQTT over TLS 9503. Topics `musealert` (Muse), `iPhone` (plain-text phone notifications), and `agentalert` (AI-agent pushes from github.com/Ginchanging/agent-bemfa-notify), plus `kikimusic` (Now Playing, state only). Per-topic replay dedupe, because Bemfa resends the last message on subscribe |
 | led | `app_led.c` | Onboard WS2812 via RMT + common-cathode KY-016 (R/G/B = GPIO4/5/6) via LEDC timer 1, channels 1/2/3; backlight keeps timer/channel 0. Rules are shared: `dash_led_pattern()` / `dash_led_color_ex()` in dash_model |
 | knob | `app_knob.c` | EC11 on GPIO 1/2/42: PCNT quadrature + polled button → `app_knob_push()` queue (the `KNOB` command feeds the same queue) → UI task → `dash_ui_knob()` |
 | sensor | `app_sensor.c` + `sht3x.c` | SHT3x single-shot read every 5 s on its own I2C controller, SDA GPIO13 / SCL GPIO14 (user-confirmed 2026-11-16), VCC 3V3. Touch stays on GPIO15/16. Probe 0x44/0x45; validate both CRCs; invalidate after 3 failed samples and retry. Updates existing `sensor_valid` / `temp_c` / `humidity` under the state mutex, never LVGL |
 | sit | `app_sit.c` + `dash_sit.c` | HLK-LD2402 J2 `T` to GPIO21 (UART1 RX only). Auto-probes 115200/921600 text reports. The local monotonic desk timer starts within `sit_range` and then accepts readings up to 4/3 of it (`dash_sit_hold_cm`), because the radar's distance for a still person drifts outwards. It counts from the first in-range report to the latest seated one. Ten seconds without a seated reading shows away (display only). A stay ends only after 60 s (`DASH_SIT_LEAVE_MS`) without one, whatever the cause: left, OFF, a silent radar or link. Relayed sample gaps and extension restarts never reset it, and `EXT STATUS` counts them as `radar_gaps`. Only `dash/sit_en` and `dash/sit_range` live in NVS. After one hour, the UI consumes the once-per-stay reminder on an in-range report when higher-priority notices are clear. `SIT demo` / `--sit-demo` play the labelled A stretch without changing the session |
 
-- State lives in `app_state.c`: one `dash_state_t` behind a mutex (`app_lock`/`app_unlock`).
+- State lives in `app_state.c`: one `dash_state_t` behind a mutex (`app_lock`/`app_unlock`). The state and the fetch task's HTTPS response buffer prefer PSRAM, with an internal-heap fallback. If both heaps fail to provide the buffer, fetch retries allocation every 30 s while online.
 - Other tasks request UI work through flags the UI task polls (lang, `CAT`, mirror, dirty). They never call LVGL.
 - The UI writes night/pomodoro status back into the state so the LED task can follow it.
-- The Tools tile has four child views and one shared back button. The desk-time view allocates its readout while open. The UI task reads its radar snapshot under the same mutex as the serial diagnostics. Simulator desk-time snapshots live in fixture _sim.sit.
+- The Tools tile has eight child views and one shared back button; desk time, Wi-Fi, arcade, sign and music are created only while open (`lazy_tools` in `dash_ui.c`). In the arcade the back button first leaves a game for the arcade menu (`dash_arcade_ui_back()`). The desk-time view allocates its readout while open. The UI task reads its radar snapshot under the same mutex as the serial diagnostics. Simulator desk-time snapshots live in fixture _sim.sit.
 - SHT3x temperature/humidity appears in the existing home-page environment label. `./esp.sh dash` includes sensor freshness/errors and KY-016 PWM diagnostics. `LED 48|38|off` still configures only the onboard WS2812; the external KY-016 follows the same shared light rules independently.
 - Hardware validation 2026-11-16: OTA completed with boot verification; the user confirmed live temperature/humidity numbers on the home page and normal touch. KY-016 physical colours have not yet been visually verified.
 
@@ -139,6 +143,17 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 
 **Apple Health.** `server/health.py` reads only the iPhone entities explicitly mapped in `/etc/esp-dash/health.json`, in one local HA template call per minute. The small `kiki_health_reports` HA component tracks only actual `mobile_app` update timestamps for those entities, never values; its markers are not restored after HA restarts. Accept a state only when its timestamp matches that report evidence. `ha_setup.py bind` discovers official health unique IDs within one device, excludes their HA Recorder history, and never prints values. HA HTTP settings are managed through the versioned admin API (2026.8+), not the old YAML `http:` block; `ha.kiki-home.top` uses Caddy and HA's native login. `health` is an optional, at-most-2-KiB part of the existing 8-KiB status reply. Its parsing/failures are independent of dashboard freshness and OTA verification. Absolute weights stay in mode-0600 hub state; only relative 0.1-kg values reach the board. Records are observations from onboarding, not HealthKit measurement dates; never invent dates or carry yesterday's totals into today. Private cache v2 discards unverified v1 observations; the wire schema remains 1. `dash_health_ui.c` owns the health tool (activity/sleep/body) with four objects and code-native drawing to spare internal heap. `main/app_ui.c` keeps its non-DMA state snapshot in PSRAM. `DEMO health` is synthetic and never updates server history. `health_watch.py` records resource counters only; device heap/uptime piggyback on existing status requests and the diagnostics endpoint requires the device token.
 
+**Arcade, status sign, Now Playing.**
+- Logic is pure C in `dash_model` (`dash_arcade.c`: fish game and wheel, deterministic per seed; `dash_music.c`), UI in `dash_arcade_ui.c`, `dash_sign_ui.c`, `dash_music_ui.c`. Moving game sprites are small `lv_image`s over a static PSRAM background, so a frame resends only small areas over SPI; the wheel redraws only while spinning.
+- Sounds: the UI calls the sfx callback (muted switch = NVS `dash/sfx_mute`, best score `dash/fish_best`); `app_ui.c` drops them at night; `app_ext_play_sfx()` wakes the extension task, which sends KEX1 command `KIKI_EXT_SFX + id` (16..20) on its poll socket. **The extension never answers a sound**: a reply would be read as a wrong poll answer. The 200 ms poll cadence is time-based (`next_cycle`), not one poll per wake-up. `ext_audio.c` keeps I2S open 1.5 s after the last sound and shares the `busy` flag with tone/song.
+- Status sign: a full-screen overlay on `ui.scr`, closed by any tap, a knob click, leaving Tools, or OTA; a language rebuild re-hangs it. `dash_state_t.sign_mode` (UI-owned, mirrored like night/pomo) gives the LED its own patterns, ranked night > Muse/agent flashes > sign > offline/CI/pomodoro. Custom text: NVS `dash/sign_text`, drawn in zh16 at 2x.
+- The Tools, Arcade and Status menus share a knob selection border that clears after 10 seconds, on page or view changes, and on language rebuilds. Each menu keeps its selection for the next knob click.
+- Now Playing: Bemfa topic `kikimusic` -> `app_music_arrived()` -> `st->music` only (never mailbox, `muse_seq`, LED or NVS). Replay protection is in RAM: within 3 s of (re)subscribing only JSON with a `ts` under 10 minutes old is accepted. Kiki's `listening` layer sits between pomodoro and the routine; the room bubble opens the music tool. Titles are not logged. zh16 holds all of GB2312 (both hanzi levels, symbols, kana) for song titles.
+- Never poll a player hard over AppleScript: every property read is an Apple Event the player answers on its UI thread, and 7 reads every 2 s left Apple Music unable to take keystrokes or close windows. `now_playing.py` prefers `media-control` (system Now Playing, no events to the player); the AppleScript fallback asks state/track id/position every 6 s and the details only for a new track id.
+- The listening look uses the approved B headphone sway from `scripts/cat_art.py`. It cycles left, centre, right, centre at 420 ms per frame.
+- Covers (`dash_cover.h`): Bemfa's 256 bytes only carry an id. `now_playing.py` gets the artwork (media-control `artworkData`, Apple Music AppleScript `raw data`, Spotify `artwork url`), converts it with `sips` to 200x200 RGB565 LE (Bayer-dithered), uploads it as `POST /api/music/cover` (pinned cert, `music_token`) and pushes `"c"` = the first 16 hex digits of its SHA-256. The hub's `CoverStore` keeps 24 covers in memory for 24 h (titles never reach it), so the script re-uploads hourly. The fetch task downloads `/api/device/music/cover/<id>` into PSRAM, checks the hash (PSA), and hands the buffer to the UI task via `app_cover_publish/take` -> `dash_ui_set_cover()` (ownership moves; pixels never live in `dash_state_t`). The UI keeps the last cover, so the same album is not fetched again; failures back off to 5 minutes. `music_token` is an optional hub credential (empty file = covers refused). `COVER demo` / sim `--cover demo` / `G` show a cover labelled DEMO; the repo holds no real album art.
+- The music stage shows the cover as a sleeve with the record peeking out (user's choice) and a corner-bracket hint. A tap on the stage, or a knob click while a song shows, opens a full-screen player on `ui.scr` (like the sign, so popups stay above): the 200x200 cover on a gradient from `dash_cover_tint()`, or a CELL=4 vinyl that spins only while playing, plus title (scrolling when long), artist, progress and `-remaining`. Any tap or swipe (gesture bubbling off, so it never pages) or a knob click closes it; so do stopping, leaving Tools, OTA and language rebuilds. The stage timer stops while it is open.
+
 **Extension board (副板, `ext/`).** A second ESP32-S3 logs into campus Wi-Fi and serves the `Kiki-Ext-xxxx` hotspot (NAPT), SHT30, LD2402 and a speaker. The main board reaches it at 192.168.77.1 (`components/kiki_peripherals/include/kiki_ext_protocol.h`).
 - Its console is on UART0. The native USB port (MAC 8c:45:98:8a:c2:0c) can flash but answers no `@sysu` commands.
 - Protocol families: KEX1 sensor polls; KEW* Wi-Fi status/hand-over, HMAC'd with the hotspot password (a KEW change needs both boards updated); **KEXI (version info) and KEXO (image transfer) must never change format**, so any main board can identify and update any extension.
@@ -150,7 +165,7 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 **Fonts.**
 
 - Montserrat is used for Latin text. The `dash_font_zh{12,16,20}.c` files are generated from Noto Sans SC:
-  - zh16 holds GB2312 level-1 plus every UI character.
+  - zh16 holds all of GB2312 (both hanzi levels, symbol rows, kana) plus every UI character.
   - zh12 and zh20 hold only the characters found in `dash_ui`, `dash_model` and `sim` sources.
 - New Chinese strings go in `dash_i18n.c`, then re-run `gen_fonts.sh`; otherwise glyphs render as boxes.
 - Muse/agent text always uses zh16, even in English mode.
@@ -177,6 +192,7 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 - **Redraws.** UI update code goes through `set_text`/`set_color`/`show`, which skip unchanged values to avoid redraws, since SPI bandwidth matters once the screen arrives.
 - **FreeRTOS tick is 10 ms.** Use delays of 10 ms or more.
 - **Memory.** PSRAM (8 MB octal) is enabled. TLS, Wi-Fi and LwIP buffers live there; watch `min_heap` in `./esp.sh dash`.
+- **UI task stack is 12 KB.** Opening the music page from a tap (LVGL event chain -> lazy tool create -> first stage draw) peaked at about 8.2 KB and overflowed the old 8 KB (reboot with "stack overflow in task ui"). `app_ui.c` logs `dash: ui stack low free=N` at each new low; check it after adding deep UI paths. The stack cannot move to PSRAM because the UI task writes NVS.
 - JSON allocation hooks are installed once in `app_main`, before tasks, to prefer PSRAM for cJSON nodes. LCD double buffers are 32 lines (30 KiB total internal DMA RAM); keep SPI bus and display geometry unchanged when tuning buffers.
 - Language rebuilds switch through a temporary screen and delete the old object tree before constructing the replacement. Keeping two complete eight-page trees alive briefly exhausted internal RAM on the real board.
 - **Secrets.** `server/secrets/`, `server/certs/hub.key` and the Bemfa UID are never committed or printed:

@@ -27,7 +27,7 @@ def main():
         def frame(*args, sit=None):
             return run(*args, sit=sit)[0]
 
-        for x, y, tool in ((62, 107, "pomodoro"), (176, 107, "calendar"), (62, 226, "sit"), (176, 226, "health")):
+        for x, y, tool in ((63, 84, "pomodoro"), (177, 84, "calendar"), (63, 144, "sit"), (177, 144, "health")):
             _, out = run("--page", "3", "--swipe", f"tap:{x},{y},1;tap:26,37,1")
             assert f"page 3 -> 3  tool none -> {tool}" in out, out
             assert f"page 3 -> 3  tool {tool} -> none" in out, out
@@ -35,7 +35,7 @@ def main():
         live = {"link": "live", "phase": "present", "distance_cm": 86, "elapsed_s": 1694}
         reference = frame("--tool", "sit", sit=live)
         reopened, _ = run("--tool", "sit", "--swipe",
-                          "tap:26,37,1;tap:62,226,1;tap:214,12,1;tap:214,12,1", sit=live)
+                          "tap:26,37,1;tap:63,144,1;tap:214,12,1;tap:214,12,1", sit=live)
         assert reopened == reference, "reopening and switching the live tool must retain the snapshot"
         _, out = run("--tool", "sit", "--swipe", "tap:120,38,2", sit=live)
         assert "page 3 -> 0  tool sit -> none" in out, out

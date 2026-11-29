@@ -10,6 +10,7 @@
 
 #include "dash_model.h"
 #include "dash_actions.h"
+#include "dash_arcade.h"
 #include "dash_sit.h"
 #include "dash_wifi.h"
 #include "lvgl.h"
@@ -25,9 +26,10 @@ typedef enum {
     DASH_PAGE_MAIL, DASH_PAGE_MI, DASH_PAGE_FLIGHTS, DASH_UI_PAGES,
 } dash_page_t;
 
+/* Menu order: a 2x4 grid, left to right, top to bottom. */
 typedef enum {
     DASH_TOOL_NONE, DASH_TOOL_POMODORO, DASH_TOOL_CALENDAR, DASH_TOOL_SIT, DASH_TOOL_HEALTH,
-    DASH_TOOL_WIFI, DASH_TOOL_COUNT,
+    DASH_TOOL_ARCADE, DASH_TOOL_SIGN, DASH_TOOL_MUSIC, DASH_TOOL_WIFI, DASH_TOOL_COUNT,
 } dash_tool_t;
 
 typedef void (*dash_ui_lang_cb_t)(dash_lang_t lang);
@@ -39,6 +41,10 @@ typedef void (*dash_ui_mi_cb_t)(const char *dev, int on, int bri);
 typedef void (*dash_ui_calendar_cb_t)(int32_t day, uint16_t offset);
 typedef uint32_t (*dash_ui_action_cb_t)(const dash_action_query_t *query); /* NULL cancels */
 typedef bool (*dash_ui_wifi_cb_t)(bool direct);
+/* Arcade sounds; the app decides whether the extension's speaker plays them (night, link). */
+typedef void (*dash_ui_sfx_cb_t)(dash_sfx_t sfx);
+/* The fish game's best score or the arcade mute switch changed: persist them. */
+typedef void (*dash_ui_arcade_save_cb_t)(uint32_t fish_best, bool muted);
 
 /* Allocator for pixel-art image buffers; call before dash_ui_create(). The CPU only reads
  * them while blending, so the board keeps even small ones out of internal RAM. */
@@ -121,6 +127,23 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms);
 
 /* What the status LED should know about. */
 void dash_ui_get_status(bool *night, uint8_t *pomo_phase, uint8_t *pomo_percent);
+/* The full-screen status sign shown now (DASH_SIGN_OFF when none). */
+dash_sign_mode_t dash_ui_get_sign(void);
+/* Shows a status sign full screen (opening Tools > Status), or closes it with DASH_SIGN_OFF.
+ * custom: UTF-8 text for DASH_SIGN_CUSTOM (kept for later; NULL keeps the previous text). */
+void dash_ui_sign_set(dash_sign_mode_t mode, const char *custom);
+
+/* Arcade: sounds, persisted best score / mute, and the custom decision wheel. */
+void dash_ui_set_sfx_cb(dash_ui_sfx_cb_t cb);
+void dash_ui_set_arcade_save_cb(dash_ui_arcade_save_cb_t cb);
+void dash_ui_arcade_restore(uint32_t fish_best, bool muted);
+/* Comma-separated UTF-8 options (2..8, each up to 23 bytes) for the wheel's custom set;
+ * NULL or "" removes it. Returns the number of options kept (0 = removed/invalid). */
+int dash_ui_wheel_set_custom(const char *csv);
+
+/* Now Playing cover from the hub: a DASH_COVER_W x DASH_COVER_H RGB565 buffer (dash_cover.h)
+ * whose ownership moves to the UI; release frees the previous one. NULL clears. */
+void dash_ui_set_cover(const char *id, uint16_t *px, void (*release)(void *ptr));
 
 /* Local desk break. Wait for ready before consuming the firmware's pending reminder. */
 bool dash_ui_sit_ready(void);
@@ -134,6 +157,8 @@ void dash_ui_debug_react(int reaction); /* dash_cat_react_t */
 bool dash_ui_debug_look(const char *name);
 void dash_ui_debug_time_offset(int64_t seconds); /* shift the routine clock */
 void dash_ui_debug_flyover(void); /* explicitly labelled demo, no live event or LED side effects */
+/* A cover labelled DEMO for whatever is playing (replaces the cached hub cover); false removes it. */
+void dash_ui_debug_cover(bool on);
 
 #ifdef __cplusplus
 }

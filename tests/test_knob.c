@@ -112,7 +112,7 @@ static void test_wifi_tool(lv_display_t *display)
     dash_ui_set_wifi_cb(wifi_request);
     dash_wifi_status_t status = {.paired = true, .online = true, .have_profile = true};
     dash_ui_set_wifi_status(&status);
-    tap(120, 266);
+    tap(177, 264); /* the last card of the 2x4 menu */
     assert(dash_ui_get_tool() == DASH_TOOL_WIFI);
     assert(text("Hotspot list unavailable"));
     tap(120, 271);

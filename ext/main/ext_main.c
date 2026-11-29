@@ -352,6 +352,10 @@ static void serve(int fd)
         }
         if (len != sizeof(in.request) || ntohl(in.request.magic) != KIKI_EXT_MAGIC) continue;
         uint32_t command = ntohl(in.request.command);
+        if (command >= KIKI_EXT_SFX_FIRST && command <= KIKI_EXT_SFX_LAST) {
+            ext_trigger_sfx((uint8_t)(command - KIKI_EXT_SFX)); /* one-way: never answered */
+            continue;
+        }
         if (command != KIKI_EXT_POLL && command != KIKI_EXT_TONE && command != KIKI_EXT_SONG) continue;
         kiki_ext_reply_t reply = {.magic = htonl(KIKI_EXT_MAGIC), .nonce = in.request.nonce};
         if (command == KIKI_EXT_TONE) {

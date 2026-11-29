@@ -10,6 +10,12 @@
 #define KIKI_EXT_POLL 1
 #define KIKI_EXT_TONE 2
 #define KIKI_EXT_SONG 3 /* older extensions ignore it; the main board times out */
+/* One-way arcade sound: command = KIKI_EXT_SFX + dash_sfx_t (1..5 -> 16..20). It is NEVER
+ * answered: the main board sends it on its poll socket, where a reply would be read as a
+ * wrong poll answer. Older extensions drop unknown commands, so it is always safe to send. */
+#define KIKI_EXT_SFX 15
+#define KIKI_EXT_SFX_FIRST 16
+#define KIKI_EXT_SFX_LAST 20
 #define KIKI_EXT_RADAR_HISTORY 8
 #define KIKI_EXT_NO_SAMPLE UINT32_MAX
 

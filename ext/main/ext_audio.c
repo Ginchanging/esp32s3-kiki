@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include "driver/i2s_std.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 
 #define SAMPLE_HZ 16000
@@ -139,4 +140,131 @@ esp_err_t ext_start_song(void)
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+/* ------------------------------------------------------------ arcade sounds */
+
+#define SFX_IDLE_MS 1500 /* keep the channel open this long after the last sound */
+#define SFX_PEAK 2000.0f
+
+enum { SFX_TICK = 1, SFX_CATCH, SFX_BONUS, SFX_MISS, SFX_WIN };
+
+typedef struct {
+    float hz;
+    uint16_t ms;
+} sfx_note_t;
+
+static QueueHandle_t sfx_queue;
+
+static bool sfx_waiting(void)
+{
+    return uxQueueMessagesWaiting(sfx_queue) > 0;
+}
+
+/* A short wooden click: a fast-decaying 1.9 kHz ping over a burst of noise (18 ms). */
+static esp_err_t play_tick(i2s_chan_handle_t tx)
+{
+    int16_t buffer[CHUNK][2];
+    const int samples = SAMPLE_HZ * 18 / 1000;
+    uint32_t noise = 0x1234567u;
+    esp_err_t err = ESP_OK;
+    for (int start = 0; start < samples && err == ESP_OK; start += CHUNK) {
+        for (int n = 0; n < CHUNK; ++n) {
+            int i = start + n;
+            float v = 0.0f;
+            if (i < samples) {
+                float t = (float)i / SAMPLE_HZ;
+                noise = noise * 1664525u + 1013904223u;
+                float white = (float)((noise >> 16) & 0xFFFF) / 32768.0f - 1.0f;
+                v = 0.8f * sinf(6.2831853f * 1900.0f * t) * expf(-t / 0.004f) +
+                    0.35f * white * expf(-t / 0.0015f);
+            }
+            buffer[n][0] = buffer[n][1] = (int16_t)(SFX_PEAK * 0.8f * v);
+        }
+        err = write_chunk(tx, buffer);
+    }
+    return err;
+}
+
+/* Chiptune notes: a soft square (sine + odd harmonics), 2 ms attack, 6 ms release. */
+static esp_err_t play_notes(i2s_chan_handle_t tx, const sfx_note_t *notes, int count, float peak)
+{
+    int16_t buffer[CHUNK][2];
+    float phase = 0.0f;
+    int note = 0, at = 0, filled = 0;
+    int length = SAMPLE_HZ * notes[0].ms / 1000;
+    const int attack = SAMPLE_HZ * 2 / 1000, release = SAMPLE_HZ * 6 / 1000;
+    esp_err_t err = ESP_OK;
+    while (note < count && err == ESP_OK) {
+        float gain = 1.0f;
+        if (at < attack) gain = (float)at / attack;
+        if (length - at < release) gain = (float)(length - at) / release;
+        float voice = sinf(phase) + 0.25f * sinf(3.0f * phase) + 0.1f * sinf(5.0f * phase);
+        phase += 6.2831853f * notes[note].hz / SAMPLE_HZ;
+        if (phase > 6.2831853f) phase -= 6.2831853f;
+        buffer[filled][0] = buffer[filled][1] = (int16_t)(peak / 1.35f * gain * voice);
+        if (++at >= length && ++note < count) {
+            at = 0;
+            length = SAMPLE_HZ * notes[note].ms / 1000;
+        }
+        if (++filled == CHUNK || note >= count) {
+            while (filled < CHUNK) buffer[filled][0] = buffer[filled][1] = 0, ++filled;
+            err = write_chunk(tx, buffer);
+            filled = 0;
+            if (sfx_waiting()) break; /* a newer sound cuts this one short */
+        }
+    }
+    return err;
+}
+
+static esp_err_t play_sfx(i2s_chan_handle_t tx, uint8_t sfx)
+{
+    static const sfx_note_t catch_notes[] = {{1046.5f, 30}, {1318.5f, 35}};
+    static const sfx_note_t bonus_notes[] = {{1046.5f, 38}, {1318.5f, 38}, {1568.0f, 40}};
+    static const sfx_note_t miss_notes[] = {{440.0f, 60}, {329.6f, 60}};
+    static const sfx_note_t win_notes[] = {{1046.5f, 60}, {1318.5f, 60}, {1568.0f, 60}, {2093.0f, 60}};
+    switch (sfx) {
+    case SFX_TICK: return play_tick(tx);
+    case SFX_CATCH: return play_notes(tx, catch_notes, 2, SFX_PEAK);
+    case SFX_BONUS: return play_notes(tx, bonus_notes, 3, SFX_PEAK);
+    case SFX_MISS: return play_notes(tx, miss_notes, 2, SFX_PEAK * 0.9f);
+    case SFX_WIN: return play_notes(tx, win_notes, 4, SFX_PEAK);
+    default: return ESP_OK;
+    }
+}
+
+static void sfx_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint8_t sfx;
+        xQueueReceive(sfx_queue, &sfx, portMAX_DELAY);
+        if (atomic_exchange(&busy, true)) continue; /* the tone or the song owns the channel */
+        i2s_chan_handle_t tx = NULL;
+        if (open_tx(&tx) != ESP_OK) {
+            atomic_store(&busy, false);
+            continue;
+        }
+        esp_err_t err = ESP_OK;
+        do {
+            err = play_sfx(tx, sfx);
+        } while (err == ESP_OK && xQueueReceive(sfx_queue, &sfx, pdMS_TO_TICKS(SFX_IDLE_MS)) == pdTRUE);
+        close_tx(tx);
+        atomic_store(&busy, false);
+    }
+}
+
+void ext_trigger_sfx(uint8_t sfx)
+{
+    if (sfx < SFX_TICK || sfx > SFX_WIN) return;
+    if (!sfx_queue) { /* only the UDP listener calls this */
+        sfx_queue = xQueueCreate(1, sizeof(uint8_t));
+        if (!sfx_queue) return;
+        if (xTaskCreate(sfx_task, "ext_sfx", 3072, NULL, 4, NULL) != pdPASS) {
+            vQueueDelete(sfx_queue);
+            sfx_queue = NULL;
+            return;
+        }
+    }
+    xQueueOverwrite(sfx_queue, &sfx);
 }

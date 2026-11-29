@@ -4,6 +4,7 @@
 
 #include "app.h"
 #include "campus_net.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -11,7 +12,7 @@
 #include "nvs.h"
 
 static SemaphoreHandle_t lock;
-static dash_state_t state;
+static dash_state_t *state;
 static dash_led_timers_t led_timers;
 static volatile bool dirty = true;
 static volatile bool lang_pending;
@@ -39,11 +40,19 @@ typedef struct {
 } knob_msg_t;
 static QueueHandle_t knob_q; /* two producers (knob task, serial command), one consumer (UI) */
 
-void app_state_init(void)
+esp_err_t app_state_init(void)
 {
+    state = app_malloc_prefer_psram(sizeof(*state));
+    if (!state) return ESP_ERR_NO_MEM;
     lock = xSemaphoreCreateMutex();
+    if (!lock) {
+        heap_caps_free(state);
+        state = NULL;
+        return ESP_ERR_NO_MEM;
+    }
     knob_q = xQueueCreate(16, sizeof(knob_msg_t));
-    dash_state_init(&state);
+    dash_state_init(state);
+    return ESP_OK;
 }
 
 void app_knob_push(int ev, int steps)
@@ -70,7 +79,7 @@ bool app_knob_take(int *ev, int *steps, uint32_t *at_ms)
 dash_state_t *app_lock(void)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
-    return &state;
+    return state;
 }
 
 void app_unlock(bool changed)
@@ -184,6 +193,44 @@ void app_agent_arrived(const dash_muse_msg_t *m, int64_t ts)
     led_timers.agent_until_ms = esp_timer_get_time() / 1000 + (m->kind == DASH_MSG_DONE ? 5000 : 6000);
     led_timers.agent_kind = m->kind;
     app_unlock(true);
+}
+
+static struct {
+    char id[DASH_COVER_ID_LEN + 1];
+    uint16_t *px; /* owned here until the UI task takes it */
+} cover_slot;
+
+void app_cover_publish(const char *id, uint16_t *px)
+{
+    app_lock();
+    uint16_t *stale = cover_slot.px;
+    snprintf(cover_slot.id, sizeof(cover_slot.id), "%s", id);
+    cover_slot.px = px;
+    app_unlock(true);
+    heap_caps_free(stale); /* never picked up: a newer cover replaced it */
+}
+
+bool app_cover_take(char id[DASH_COVER_ID_LEN + 1], uint16_t **px)
+{
+    if (!cover_slot.px) return false; /* a racy peek; the lock decides */
+    app_lock();
+    *px = cover_slot.px;
+    memcpy(id, cover_slot.id, DASH_COVER_ID_LEN + 1);
+    cover_slot.px = NULL;
+    app_unlock(false);
+    return *px != NULL;
+}
+
+bool app_music_arrived(const char *payload, size_t len, int64_t now, bool replayed)
+{
+    static dash_music_t m; /* off the MQTT task stack */
+    int64_t sent_ts;
+    if (!dash_music_parse(payload, len, now, &m, &sent_ts)) return false;
+    if (replayed && m.playing && !dash_music_replay_ok(sent_ts, now)) return false;
+    dash_state_t *st = app_lock();
+    st->music = m;
+    app_unlock(true);
+    return true;
 }
 
 void app_request_lang(dash_lang_t lang)
@@ -396,6 +443,26 @@ bool app_take_mi_request(char *dev, size_t n, int *on, int *bri)
 
 static char cat_req[64];
 static volatile bool cat_req_pending;
+static char ui_req[300];
+static volatile bool ui_req_pending;
+
+void app_ui_request(const char *line)
+{
+    app_lock();
+    snprintf(ui_req, sizeof(ui_req), "%s", line);
+    ui_req_pending = true;
+    app_unlock(false);
+}
+
+bool app_take_ui_request(char *out, size_t n)
+{
+    if (!ui_req_pending) return false;
+    app_lock();
+    snprintf(out, n, "%s", ui_req);
+    ui_req_pending = false;
+    app_unlock(false);
+    return true;
+}
 
 void app_cat_request(const char *args)
 {

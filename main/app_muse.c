@@ -23,11 +23,12 @@ typedef struct {
     int64_t subscribed_at_ms;
 } bemfa_topic_t;
 
-enum { TOPIC_MUSE, TOPIC_AGENT, TOPIC_IPHONE, TOPIC_COUNT };
+enum { TOPIC_MUSE, TOPIC_AGENT, TOPIC_IPHONE, TOPIC_MUSIC, TOPIC_COUNT };
 static bemfa_topic_t topics[TOPIC_COUNT] = {
     [TOPIC_MUSE] = {.name = MUSE_TOPIC, .hash_key = "last_hash"},
     [TOPIC_AGENT] = {.name = AGENT_TOPIC, .hash_key = "agent_hash"},
     [TOPIC_IPHONE] = {.name = IPHONE_TOPIC, .hash_key = "iphone_hash"},
+    [TOPIC_MUSIC] = {.name = MUSIC_TOPIC}, /* state only: no hash in NVS, no flash wear per song */
 };
 
 static esp_mqtt_client_handle_t client;
@@ -66,6 +67,15 @@ static void deliver(bemfa_topic_t *topic, const char *text, int len)
 {
     bool agent = topic == &topics[TOPIC_AGENT];
     bool iphone = topic == &topics[TOPIC_IPHONE];
+    if (topic == &topics[TOPIC_MUSIC]) {
+        /* Bemfa resends the topic's last message right after subscribing; only a fresh
+         * dated push survives that, so an old song never comes back after a reboot. */
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        bool replayed = now_ms - topic->subscribed_at_ms < 3000;
+        bool shown = app_music_arrived(text, (size_t)len, time(NULL), replayed);
+        printf(CAMPUS_USB_PREFIX "music received=1 shown=%d replay=%d\n", shown, replayed);
+        return;
+    }
     if (iphone && !len) {
         return;
     }
@@ -184,7 +194,8 @@ void muse_task(void *arg)
         }
         for (size_t i = 0; i < TOPIC_COUNT; ++i) {
             bemfa_topic_t *topic = &topics[i];
-            topic->have_hash = app_nvs_get_u32("muse", topic->hash_key, &topic->last_hash) == ESP_OK;
+            topic->have_hash = topic->hash_key &&
+                               app_nvs_get_u32("muse", topic->hash_key, &topic->last_hash) == ESP_OK;
         }
         app_nvs_get_str("muse", "uid", uid, sizeof(uid));
         if (!uid[0]) {

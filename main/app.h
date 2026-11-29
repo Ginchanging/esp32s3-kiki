@@ -12,10 +12,13 @@
 #include "esp_err.h"
 
 /* --- shared dashboard state (guarded by a mutex) --- */
-void app_state_init(void);
+esp_err_t app_state_init(void);
 dash_state_t *app_lock(void); /* returns the state; call app_unlock() soon after */
 void app_unlock(bool changed);
 bool app_take_dirty(void);
+
+/* For non-DMA allocations. Use heap_caps_free() to release them. */
+void *app_malloc_prefer_psram(size_t size);
 
 /* LED timers live next to the state (same lock). */
 dash_led_timers_t *app_led_timers_locked(void);
@@ -24,6 +27,21 @@ dash_led_timers_t *app_led_timers_locked(void);
 void app_text_alert_arrived(dash_msg_src_t src, const char *utf8, int64_t ts);
 /* An AI agent push (agentalert topic or the AGENT serial command). */
 void app_agent_arrived(const dash_muse_msg_t *m, int64_t ts);
+/* Now Playing (kikimusic topic or the MUSIC serial command): dashboard state only, never the
+ * mailbox, LED or popups. replayed = it came right after (re)subscribing, when Bemfa resends
+ * the topic's last message: only a fresh JSON push is shown then. */
+bool app_music_arrived(const char *payload, size_t len, int64_t now, bool replayed);
+/* Now Playing covers: the fetch task downloads the cover the current song names
+ * (DASH_COVER_BYTES of RGB565, from heap_caps memory) and hands it to the UI task, which
+ * takes ownership. A newer cover replaces one the UI has not picked up yet. */
+void app_cover_publish(const char *id, uint16_t *px);
+bool app_cover_take(char id[DASH_COVER_ID_LEN + 1], uint16_t **px);
+
+/* SIGN / WHEEL serial commands, applied by the UI task. */
+#define DASH_SIGN_TEXT 96   /* custom sign text, NVS dash/sign_text */
+#define DASH_WHEEL_TEXT 200 /* custom wheel options (CSV), NVS dash/wheel */
+void app_ui_request(const char *line);
+bool app_take_ui_request(char *out, size_t n);
 
 /* UI language request from the serial command; consumed by the UI task. */
 void app_request_lang(dash_lang_t lang);
@@ -152,6 +170,8 @@ bool app_wifi_request(bool direct);
 void app_wifi_get_status(dash_wifi_status_t *out);
 void app_ext_task(void *arg);
 bool app_ext_command(const char *line);
+/* Arcade sound on the extension's speaker: never blocks, the extension task sends it. */
+void app_ext_play_sfx(int sfx);
 
 /* Hub endpoint; the certificate is pinned (main/certs/hub.pem). */
 #define DASH_HUB_BASE "https://8.138.138.222:8443"
@@ -160,6 +180,7 @@ bool app_ext_command(const char *line);
 #define DASH_HUB_MI_URL DASH_HUB_BASE "/api/device/mi" /* Mi Home control (POST) */
 #define DASH_HUB_CALENDAR_URL DASH_HUB_BASE "/api/device/calendar"
 #define DASH_HUB_ACTIONS_URL DASH_HUB_BASE "/api/device/actions"
+#define DASH_HUB_COVER_URL DASH_HUB_BASE "/api/device/music/cover/" /* + id (dash_cover.h) */
 #define DASH_HUB_CN "esp-dash.local"
 #define DASH_FETCH_PERIOD_MS 30000
 #define DASH_FLIGHT_PERIOD_MS 10000
@@ -168,6 +189,7 @@ bool app_ext_command(const char *line);
 #define MUSE_TOPIC "musealert"
 #define AGENT_TOPIC "agentalert" /* github.com/Ginchanging/agent-bemfa-notify */
 #define IPHONE_TOPIC "iPhone"
+#define MUSIC_TOPIC "kikimusic" /* Now Playing; see dash_music.h */
 
 #define LED_DEFAULT_GPIO 48
 /* KY-016 common cathode: photo order B / G / R / -, with - connected to GND. */
