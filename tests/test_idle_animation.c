@@ -19,11 +19,16 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *px)
     lv_display_flush_ready(display);
 }
 
+static void advance(unsigned ms)
+{
+    now_ms += ms;
+    lv_timer_handler();
+}
+
 static void run(unsigned ms)
 {
     for (unsigned i = 0; i < ms; i += 50) {
-        now_ms += 50;
-        lv_timer_handler();
+        advance(50);
     }
 }
 
@@ -135,6 +140,22 @@ int main(void)
     dash_cat_set_ctx(&ctx);
     run(50);
     assert(shows(DASH_LOOK_WASH));
+
+    ctx.listening = true;
+    dash_cat_set_ctx(&ctx);
+    advance(0);
+    const int sway[] = {DASH_LOOK_LISTEN_LEFT, DASH_LOOK_LISTEN_CENTER_RIGHT,
+                        DASH_LOOK_LISTEN_RIGHT, DASH_LOOK_LISTEN_CENTER_LEFT};
+    for (int i = 0; i < 4; ++i) {
+        assert(shows(sway[i]));
+        advance(419);
+        assert(shows(sway[i]));
+        advance(1);
+    }
+    assert(shows(DASH_LOOK_LISTEN_LEFT));
+    advance(900); /* A late refresh rejoins the current beat. */
+    assert(shows(DASH_LOOK_LISTEN_RIGHT));
+    ctx.listening = false;
 
     ctx.activity = DASH_ACT_FREE;
     ctx.idle = (dash_idle_state_t){0}; /* no valid clock: quiet only */

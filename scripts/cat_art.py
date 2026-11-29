@@ -134,7 +134,7 @@ TAILS = {
 }
 
 
-def body_sit(arms_up=False, tail_kind="a", puff=False):
+def body_sit(arms_up=False, tail_kind="a", puff=False, head_angle=0):
     L = Layer()
     if puff:
         L.stroke(TAILS["puff"], 2.4, "o", stripe="d", every=2)
@@ -142,7 +142,10 @@ def body_sit(arms_up=False, tail_kind="a", puff=False):
         tail(L, TAILS[tail_kind])
     L.ellipse(16, 24.5, 8.3, 6.8, "o")
     L.ellipse(16, 25.5, 4.6, 4.6, "c")
-    head(L)
+    if head_angle:
+        head_tilt(L, *HEAD, head_angle)
+    else:
+        head(L)
     if arms_up:   # paws raised in front of the chest (holding something)
         L.ellipse(11.5, 22.5, 2.3, 1.8, "c")
         L.ellipse(20.5, 22.5, 2.3, 1.8, "c")
@@ -451,11 +454,14 @@ def face(kind, cx=16, cy=13.5):
             F.pixels("k", [(ex - 1, ey - 2), (ex, ey - 3), (ex + 1, ey - 3), (ex + 2, ey - 2)])
         F.pixels("p", [(int(cx) - 1, int(cy) + 2), (int(cx), int(cy) + 2)])
         F.rect(int(cx) - 1, int(cy) + 3, int(cx), int(cy) + 5, "k")
-    elif kind == "sleepy":
+    elif kind in ("sleepy", "listen"):
         for ex in (ex_l, ex_r):
             F.pixels("k", [(ex - 1, ey + 1), (ex, ey + 2), (ex + 1, ey + 2), (ex + 2, ey + 1)])
-        F.pixels("p", [(int(cx) - 1, int(cy) + 2), (int(cx), int(cy) + 2)])
-        F.pixels("k", [(int(cx) - 1, int(cy) + 4), (int(cx), int(cy) + 4)])
+        if kind == "listen":
+            mouth_w()
+        else:
+            F.pixels("p", [(int(cx) - 1, int(cy) + 2), (int(cx), int(cy) + 2)])
+            F.pixels("k", [(int(cx) - 1, int(cy) + 4), (int(cx), int(cy) + 4)])
         blush()
     elif kind == "confused":
         F.rect(ex_l, ey, ex_l + 1, ey + 2, "k"); F.set(ex_l, ey, "w")
@@ -723,6 +729,45 @@ def body_pet(kind):
     return L
 
 
+# Approved headphone sway: left, centre, right, centre.
+# The centre frames have different tails and lift the note above each ear in turn.
+LISTEN = {
+    "left": (-7, "a", False, 0),
+    "center_right": (0, "b", False, 1),
+    "right": (7, "b", True, 0),
+    "center_left": (0, "a", True, 1),
+}
+
+
+def listening_sprites():
+    sprites = {"face_listen_center": face("listen")}
+    cx, cy = HEAD
+    band_points = [(-10.5, -1), (-9, -4.5), (-6, -9), (0, -10.2), (6, -9), (9, -4.5), (10.5, -1)]
+    for pose, (angle, tail_kind, note_left, lift) in LISTEN.items():
+        band = Layer()
+        band.stroke([rot(cx + x, cy + y, cx, cy, angle) for x, y in band_points], 0.7, "m")
+        band.outline()
+        sprites[f"body_listen_{pose}"] = compose(band, body_sit(tail_kind=tail_kind, head_angle=angle))
+
+        cups = Layer()
+        for side in (-1, 1):
+            x, y = rot(cx + side * 11.3, cy + 0.6, cx, cy, angle)
+            ellipse_rot(cups, x, y, 2.2, 3.3, "r", angle)
+            x, y = rot(cx + side * 12.2, cy - 0.8, cx, cy, angle)
+            cups.set(math.floor(x), math.floor(y), "w")
+        cups.outline()
+        note = prop("note").shift(0, -lift)
+        if note_left:
+            note.g = [row[::-1] for row in note.g]
+        sprites[f"prop_listen_{pose}"] = compose(cups, note)
+
+        if angle:
+            expression = Layer()
+            face_tilt(expression, cx, cy, angle, G_SHUT)
+            sprites[f"face_listen_{pose}"] = expression
+    return sprites
+
+
 SPRITES = {
     "body_sit": body_sit(),
     "body_sit_b": body_sit(tail_kind="b"),
@@ -761,6 +806,7 @@ SPRITES = {
                                       "sweat", "bang", "question", "note", "zzz", "zzz_b", "confetti", "confetti_b")},
     "prop_yarn_b": prop("yarn").shift(-2, 0),
     "prop_heart_up": prop("heart").shift(0, -2),
+    **listening_sprites(),
 }
 
 # What the state machine draws, as (label, layers...) -- also the review sheet.
@@ -796,6 +842,9 @@ LOOKS = [
     ("pet tilt 2", "body_pet_tilt", "prop_heart_up"), ("pet purr", "body_pet_purr", "prop_heart_up"),
     ("pet purr 2", "body_pet_purr", "prop_heart"),
     *[(f"break stretch {p}", f"body_break_stretch_{p}") for p in BREAK_STRETCH],
+    *[(f"listen {pose.replace('_', ' ')}", f"body_listen_{pose}",
+       f"face_listen_{pose}" if angle else "face_listen_center", f"prop_listen_{pose}")
+      for pose, (angle, *_) in LISTEN.items()],
 ]
 
 

@@ -66,8 +66,8 @@ static const anim_t idle_anim[DASH_IDLE_COUNT] = {
                             {DASH_LOOK_YARN, 900}),
 };
 
-/* Placeholder until the headphone looks are chosen: the happy note look, nodding. */
-static const anim_t listen_anim = ANIM(true, true, {DASH_LOOK_HAPPY, 420}, {DASH_LOOK_HAPPY, 420, 0, 4});
+static const anim_t listen_anim = ANIM(true, true, {DASH_LOOK_LISTEN_LEFT, 420}, {DASH_LOOK_LISTEN_CENTER_RIGHT, 420},
+                                      {DASH_LOOK_LISTEN_RIGHT, 420}, {DASH_LOOK_LISTEN_CENTER_LEFT, 420});
 static const anim_t pomo_focus_anim = ANIM(true, true, {DASH_LOOK_FOCUS, 300}, {DASH_LOOK_FOCUS_2, 300});
 static const anim_t pomo_break_anim =
     ANIM(true, true, {DASH_LOOK_YAWN, 1400}, {DASH_LOOK_TAIL, 900}, {DASH_LOOK_IDLE, 1600}, {DASH_LOOK_BLINK, 140});
@@ -116,6 +116,7 @@ static struct {
     uint32_t react_ms;
     uint32_t pet_ready_at;
     uint32_t react_started_at;
+    uint32_t listen_started_at;
     bool pet_cooling;
     uint32_t idle_phase_tick;
     bool idle_synced;
@@ -225,6 +226,12 @@ static void start_anim(const anim_t *a)
         cat.anim = a;
         cat.frame = 0;
         cat.frame_ms = 0;
+        if (a == &listen_anim) {
+            cat.listen_started_at = lv_tick_get();
+            if (cat.timer) lv_timer_ready(cat.timer);
+        } else if (cat.timer) {
+            lv_timer_set_period(cat.timer, TICK_MS);
+        }
     }
 }
 
@@ -252,7 +259,9 @@ static void tick(lv_timer_t *t)
         start_anim(cat.react ? &react_anim[cat.react] : routine_anim());
         if (cat.react) select_phase(cat.react_ms);
     }
-    if (cat.react == DASH_CAT_REACT_PET || cat.react == DASH_CAT_REACT_SIT) {
+    if (cat.anim == &listen_anim) {
+        select_phase(lv_tick_elaps(cat.listen_started_at));
+    } else if (cat.react == DASH_CAT_REACT_PET || cat.react == DASH_CAT_REACT_SIT) {
         /* Keep these reactions on wall-independent time even if the panel delays callbacks. */
         cat.react_ms = lv_tick_get() - cat.react_started_at;
         if (cat.react_ms >= anim_duration(cat.anim)) finish_reaction();
@@ -271,6 +280,11 @@ static void tick(lv_timer_t *t)
         }
     }
     const frame_t *f = &cat.anim->f[cat.frame];
+    if (cat.anim == &listen_anim && t) {
+        /* Schedule the next beat on the animation clock even after a late redraw. */
+        lv_timer_set_period(t, f->ms - cat.frame_ms);
+        lv_timer_reset(t);
+    }
     int look = cat.forced >= 0 ? cat.forced : f->look;
     int mood = cat.react || !cat.anim->mood_ok || cat.forced >= 0 ? DASH_CAT_MOOD_HAPPY : cat.ctx.mood;
     if (look != cat.drawn_look || mood != cat.drawn_mood) {
