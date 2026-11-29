@@ -12,7 +12,7 @@ LV_FONT_DECLARE(dash_font_zh16)
 LV_FONT_DECLARE(dash_font_zh20)
 
 enum { ICON_SIZE = 16, CARD_W = 106, CARD_H = 52, CARD_X = 10, CARD_DX = 114, CARD_Y = 34, CARD_DY = 60,
-       SEGMENTS = 6, SEGMENT_W = 33 };
+       SEGMENTS = 6, SEGMENT_W = 33, MENU_FOCUS_MS = 10000 };
 
 /* One silhouette per tool at native pixel scale. q is the chair's radar echo. */
 static const char pixels[DASH_TOOL_COUNT][ICON_SIZE][ICON_SIZE + 1] = {
@@ -90,6 +90,8 @@ static const uint32_t tile_ink[DASH_TOOL_COUNT] = {
 
 static dash_pix_t menu_icons[DASH_TOOL_COUNT];
 static lv_obj_t *menu_cards[DASH_TOOL_COUNT];
+static lv_obj_t *focused_card;
+static lv_timer_t *focus_timer;
 
 static struct {
     lv_obj_t *phase, *elapsed_label, *progress, *reminder, *link, *link_dot, *distance, *range;
@@ -183,7 +185,6 @@ void dash_tools_ui_create(lv_obj_t *parent)
         block(parent, x + 2, y + 2, CARD_W, CARD_H, T_SHADOW, T_RADIUS);
         lv_obj_t *b = menu_cards[i] = block(parent, x, y, CARD_W, CARD_H, T_CARD, T_RADIUS);
         lv_obj_set_style_bg_color(b, lv_color_hex(T_LINE), LV_STATE_PRESSED);
-        lv_obj_set_style_border_color(b, lv_color_hex(T_ACCENT), 0);
         lv_obj_set_clickable(b, true);
         lv_obj_add_event_cb(b, tool_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         dash_pix_t *icon = &menu_icons[i];
@@ -196,15 +197,44 @@ void dash_tools_ui_create(lv_obj_t *parent)
     }
 }
 
+void dash_menu_focus_clear(void)
+{
+    if (focused_card) {
+        lv_obj_set_style_border_width(focused_card, 0, 0);
+        focused_card = NULL;
+    }
+    if (focus_timer) {
+        lv_timer_delete(focus_timer);
+        focus_timer = NULL;
+    }
+}
+
+static void focus_timeout(lv_timer_t *timer)
+{
+    (void)timer;
+    dash_menu_focus_clear();
+}
+
+void dash_menu_focus_show(lv_obj_t *card)
+{
+    if (!card) return;
+    if (focus_timer) {
+        lv_timer_reset(focus_timer);
+    } else {
+        focus_timer = lv_timer_create(focus_timeout, MENU_FOCUS_MS, NULL);
+        if (!focus_timer) return;
+    }
+    if (focused_card == card) return;
+    if (focused_card) lv_obj_set_style_border_width(focused_card, 0, 0);
+    focused_card = card;
+    lv_obj_set_style_border_color(card, lv_color_hex(T_WARN), 0);
+    lv_obj_set_style_border_width(card, 2, 0);
+}
+
 void dash_tools_ui_focus(dash_tool_t tool)
 {
-    for (int i = DASH_TOOL_POMODORO; i < DASH_TOOL_COUNT; ++i) {
-        if (!menu_cards[i]) continue;
-        int32_t width = i == (int)tool ? 2 : 0;
-        if (lv_obj_get_style_border_width(menu_cards[i], 0) != width) {
-            lv_obj_set_style_border_width(menu_cards[i], width, 0);
-        }
-    }
+    if (tool > DASH_TOOL_NONE && tool < DASH_TOOL_COUNT) dash_menu_focus_show(menu_cards[tool]);
+    else dash_menu_focus_clear();
 }
 
 void dash_ui_set_wifi_cb(dash_ui_wifi_cb_t cb)
@@ -600,6 +630,7 @@ void dash_sit_ui_destroy(void)
 
 void dash_tools_ui_destroy(void)
 {
+    dash_menu_focus_clear();
     for (int i = DASH_TOOL_POMODORO; i < DASH_TOOL_COUNT; ++i) dash_pix_destroy(&menu_icons[i]);
     memset(menu_cards, 0, sizeof(menu_cards));
 }

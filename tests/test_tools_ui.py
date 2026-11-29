@@ -3,6 +3,7 @@
 import subprocess
 import sys
 from pathlib import Path
+from struct import unpack_from
 from tempfile import TemporaryDirectory
 
 # Screen coordinates of the eight menu cards (tile y + the 24 px top bar).
@@ -12,6 +13,14 @@ CARDS = {
 }
 BACK = "tap:26,37,1"
 WHEEL = "turn:1;wait:400;click;wait:500"  # arcade menu: focus the wheel, open it
+YELLOW = (255, 210, 98)  # T_WARN after the simulator's RGB565 conversion
+
+
+def pixel(bmp, x, y):
+    width, height = unpack_from("<II", bmp, 18)
+    stride = (width * 3 + 3) & ~3
+    pos = 54 + (height - 1 - y) * stride + x * 3
+    return tuple(reversed(bmp[pos:pos + 3]))
 
 
 def main():
@@ -41,7 +50,30 @@ def main():
         # The knob walks the eight cards and opens the focused one.
         _, out = run("--page", "3", "--knob", "turn:5;click;wait:500", "--swipe", "wait:10")
         assert "tool=sign" in out, out
-        assert frame("--page", "3", "--knob", "turn:2") != frame("--page", "3"), "knob focus must show"
+        menus = (
+            (("--page", "3"), (63, 58), (177, 58)),
+            (("--tool", "arcade"), (120, 62), (120, 174)),
+            (("--tool", "sign"), (63, 62), (177, 62)),
+        )
+        for args, first, second in menus:
+            default = frame(*args)
+            assert pixel(default, *first) != YELLOW and pixel(default, *second) != YELLOW, args
+            # The simulator takes a final 150 ms to settle the layout.
+            before = frame(*args, "--knob", "turn:1;wait:9840")
+            assert pixel(before, *first) != YELLOW and pixel(before, *second) == YELLOW, args
+            assert frame(*args, "--knob", "turn:1;wait:9850") == default, args
+            resumed = frame(*args, "--knob", "turn:1;wait:9000;turn:-1;wait:1200")
+            assert pixel(resumed, *first) == YELLOW and pixel(resumed, *second) != YELLOW, args
+            assert frame(*args, "--knob", "turn:1;wait:9000;turn:-1;wait:9850") == default, args
+            assert frame(*args, "--knob", "turn:1", "--swipe", "lang") == frame(*args, "--lang", "en"), args
+        assert frame("--page", "3", "--knob", "turn:1;hold:1;wait:500;hold:-1;wait:500") == frame("--page", "3")
+        assert frame("--page", "3", "--knob", "turn:1;click;wait:500", "--swipe", BACK) == frame("--page", "3")
+        expired_click = "turn:1;wait:10000;click;wait:500"
+        _, out = run("--page", "3", "--knob", expired_click, "--swipe", "wait:10")
+        assert "tool=calendar" in out, out
+        assert frame("--tool", "arcade", "--knob", expired_click) == frame("--tool", "arcade", "--knob", WHEEL)
+        assert frame("--tool", "arcade", "--knob", WHEEL, "--swipe", BACK) == frame("--tool", "arcade")
+        assert frame("--tool", "sign", "--knob", expired_click) == frame("--sign", "onair")
 
         # Status sign: tapping a card hangs it full screen, any tap takes it down.
         for lang in ("zh", "en"):
@@ -50,7 +82,7 @@ def main():
             assert frame("--sign", "dnd", "--lang", lang, "--swipe", "tap:120,160,1") == \
                 frame("--tool", "sign", "--lang", lang)
         assert frame("--tool", "sign", "--knob", "turn:1;click;wait:500") == frame("--sign", "onair")
-        assert frame("--sign", "onair", "--knob", "click;wait:500") == frame("--tool", "sign", "--knob", "turn:1")
+        assert frame("--sign", "onair", "--knob", "click;wait:500") == frame("--tool", "sign")
         signs = {frame("--sign", s) for s in ("dnd", "onair", "brb", "sleep", "custom:午饭去啦")}
         assert len(signs) == 5
         # A language rebuild keeps the sign up; leaving Tools takes it down.

@@ -8,7 +8,6 @@
 #include "dash_theme.h"
 #include "dash_tools_ui.h"
 
-LV_FONT_DECLARE(dash_font_zh12)
 LV_FONT_DECLARE(dash_font_zh16)
 LV_FONT_DECLARE(dash_font_zh20)
 
@@ -106,21 +105,9 @@ static void draw_icon(dash_pix_t *pix, dash_sign_mode_t mode, int scale)
 
 /* ------------------------------------------------------------------ picker */
 
-static void show_focus(void)
-{
-    for (int i = 0; i < PICKS; ++i) {
-        if (!sign.cards[i]) continue;
-        int32_t width = i == sign.focus ? 2 : 0;
-        if (lv_obj_get_style_border_width(sign.cards[i], 0) != width) {
-            lv_obj_set_style_border_width(sign.cards[i], width, 0);
-        }
-    }
-}
-
 static void card_clicked(lv_event_t *e)
 {
     sign.focus = (int)(intptr_t)lv_event_get_user_data(e);
-    show_focus();
     dash_sign_ui_show(lv_obj_get_screen(lv_event_get_target_obj(e)), (dash_sign_mode_t)(DASH_SIGN_DND + sign.focus));
 }
 
@@ -137,7 +124,6 @@ void dash_sign_ui_create(lv_obj_t *pane)
         rect(pane, x + 2, y + 2, 106, 102, T_SHADOW, T_RADIUS);
         lv_obj_t *card = sign.cards[i] = rect(pane, x, y, 106, 102, T_CARD, T_RADIUS);
         lv_obj_set_style_bg_color(card, lv_color_hex(T_LINE), LV_STATE_PRESSED);
-        lv_obj_set_style_border_color(card, lv_color_hex(T_ACCENT), 0);
         lv_obj_set_clickable(card, true);
         lv_obj_add_event_cb(card, card_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         if (dash_pix_create(&sign.icons[i], card, ICON * 2, ICON * 2)) {
@@ -147,17 +133,13 @@ void dash_sign_ui_create(lv_obj_t *pane)
         text(card, 2, 48, 102, &lv_font_montserrat_14, s->ink, s->code);
         text(card, 2, 70, 102, body, T_TEXT, dash_tr(s->short_text));
     }
-    lv_obj_t *hint = text(pane, 10, 262, 220, zh ? &dash_font_zh12 : &lv_font_montserrat_12, T_MUTED,
-                          dash_tr(S_SIGN_HINT));
-    (void)hint;
-    show_focus();
 }
 
 void dash_sign_ui_turn(int steps)
 {
     if (sign.overlay) return;
-    sign.focus = ((sign.focus + steps) % PICKS + PICKS) % PICKS;
-    show_focus();
+    sign.focus = (sign.focus + steps % PICKS + PICKS) % PICKS;
+    dash_menu_focus_show(sign.cards[sign.focus]);
 }
 
 void dash_sign_ui_click(void)
@@ -255,8 +237,6 @@ static void build_overlay(lv_obj_t *scr)
         lv_obj_set_size(l, DASH_UI_W - 40, sub_h);
         lv_obj_set_pos(l, 20, sub_y);
     }
-    text(o, 20, DASH_UI_H - 34, DASH_UI_W - 40, zh ? &dash_font_zh12 : &lv_font_montserrat_12, T_MUTED,
-         dash_tr(S_SIGN_CLOSE));
     update_subtitle();
 }
 
@@ -271,9 +251,9 @@ void dash_sign_ui_show(lv_obj_t *scr, dash_sign_mode_t mode)
     if (mode != sign.mode) sign.shown_at = lv_tick_get(); /* BRB counts from when it went up */
     sign.mode = mode;
     if (same || !scr) return;
+    dash_menu_focus_clear();
     close_overlay();
     if (mode >= DASH_SIGN_DND && mode < DASH_SIGN_CUSTOM) sign.focus = mode - DASH_SIGN_DND;
-    show_focus();
     build_overlay(scr);
 }
 

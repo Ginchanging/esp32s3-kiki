@@ -689,6 +689,7 @@ static void select_tool(dash_tool_t tool)
 {
     if (ui.tool == tool) return;
     knob_cancel_clicks();
+    dash_menu_focus_clear();
     ui.tool = tool;
     if (tool != DASH_TOOL_NONE) ui.tool_focus = tool;
     show_tool_view();
@@ -700,6 +701,7 @@ static void root_page_changed(int page)
     if (ui.page == page) return;
     action_close();
     knob_page_leave();
+    dash_menu_focus_clear();
     if (ui.mi_unlock_id[0]) {
         ui.mi_unlock_id[0] = '\0';
         update_mihome(&ui.last);

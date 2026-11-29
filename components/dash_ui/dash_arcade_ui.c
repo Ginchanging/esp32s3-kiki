@@ -462,21 +462,11 @@ static void card_clicked(lv_event_t *e)
     lv_async_call(build_view_async, (void *)(intptr_t)(ar.menu_focus ? VIEW_WHEEL : VIEW_FISH));
 }
 
-static void show_menu_focus(void)
-{
-    for (int i = 0; i < 2; ++i) {
-        if (!ar.cards[i]) continue;
-        int32_t w = i == ar.menu_focus ? 2 : 0;
-        if (lv_obj_get_style_border_width(ar.cards[i], 0) != w) lv_obj_set_style_border_width(ar.cards[i], w, 0);
-    }
-}
-
 static lv_obj_t *menu_card(int i, int y, const char *name, const char *sub)
 {
     rect(ar.view, 12, y + 2, 220, 102, T_SHADOW, T_RADIUS);
     lv_obj_t *c = ar.cards[i] = rect(ar.view, 10, y, 220, 102, T_CARD, T_RADIUS);
     lv_obj_set_style_bg_color(c, lv_color_hex(T_LINE), LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(c, lv_color_hex(T_ACCENT), 0);
     lv_obj_set_clickable(c, true);
     lv_obj_add_event_cb(c, card_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     text(c, 88, 24, 124, 1, zh() ? &dash_font_zh20 : &lv_font_montserrat_20, T_TEXT, LV_TEXT_ALIGN_LEFT, name);
@@ -500,7 +490,6 @@ static void build_menu(void)
         lv_obj_set_pos(ar.menu_wheel.img, 12, (102 - 64) / 2);
         draw_wheel_into(&ar.menu_wheel, 32, 15, 2, 15.0f, option_count(ar.set), NULL);
     }
-    show_menu_focus();
 }
 
 static void build_fish(void)
@@ -637,7 +626,10 @@ static void build_wheel(void)
 static void clear_view(void)
 {
     stop_timer();
-    if (ar.view) lv_obj_delete(ar.view); /* images first, then the buffers they show */
+    if (ar.view) {
+        dash_menu_focus_clear();
+        lv_obj_delete(ar.view); /* images first, then the buffers they show */
+    }
     dash_pix_destroy(&ar.menu_kiki);
     dash_pix_destroy(&ar.menu_wheel);
     dash_pix_destroy(&ar.hud);
@@ -731,8 +723,8 @@ void dash_arcade_ui_turn(int steps)
     if (!ar.view) return;
     switch (ar.current) {
     case VIEW_MENU:
-        ar.menu_focus = ((ar.menu_focus + steps) % 2 + 2) % 2;
-        show_menu_focus();
+        ar.menu_focus = (ar.menu_focus + steps % 2 + 2) % 2;
+        dash_menu_focus_show(ar.cards[ar.menu_focus]);
         break;
     case VIEW_FISH:
         dash_fish_move(&ar.game, steps * DASH_FISH_STEP_PX);
