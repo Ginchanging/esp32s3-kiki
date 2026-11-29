@@ -480,6 +480,13 @@ void ui_task(void *arg)
                 }
             }
             next_update = now_ms + 1000;
+            /* The UI stack's high-water mark, logged whenever it reaches a new low. */
+            static UBaseType_t stack_low = UINT32_MAX;
+            UBaseType_t stack_free = uxTaskGetStackHighWaterMark(NULL);
+            if (stack_free < stack_low) {
+                stack_low = stack_free;
+                printf("dash: ui stack low free=%u\n", (unsigned)stack_free);
+            }
 
             /* Kiki's diary at 23:00 (weekly report on Sundays), once the hub has answered */
             dash_diary_t due = local->clock_valid ? dash_diary_due(now, (int32_t)diary_day) : DASH_DIARY_NONE;

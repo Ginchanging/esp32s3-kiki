@@ -94,7 +94,9 @@ void app_main(void)
         .route_switch_allowed = app_wifi_switch_allowed,
     };
     campus_net_start(&hooks);
-    xTaskCreatePinnedToCore(ui_task, "ui", 8192, NULL, 4, NULL, 1);
+    /* 12 KB: opening the music page from a tap peaked at ~8.3 KB (8 KB overflowed); see the
+     * "ui stack low" log line. */
+    xTaskCreatePinnedToCore(ui_task, "ui", 12288, NULL, 4, NULL, 1);
     xTaskCreatePinnedToCore(fetch_task, "fetch", 8192, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(muse_task, "muse", 4096, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(led_task, "led", 3072, NULL, 2, NULL, 1);

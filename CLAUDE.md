@@ -192,6 +192,7 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 - **Redraws.** UI update code goes through `set_text`/`set_color`/`show`, which skip unchanged values to avoid redraws, since SPI bandwidth matters once the screen arrives.
 - **FreeRTOS tick is 10 ms.** Use delays of 10 ms or more.
 - **Memory.** PSRAM (8 MB octal) is enabled. TLS, Wi-Fi and LwIP buffers live there; watch `min_heap` in `./esp.sh dash`.
+- **UI task stack is 12 KB.** Opening the music page from a tap (LVGL event chain -> lazy tool create -> first stage draw) peaked at about 8.2 KB and overflowed the old 8 KB (reboot with "stack overflow in task ui"). `app_ui.c` logs `dash: ui stack low free=N` at each new low; check it after adding deep UI paths. The stack cannot move to PSRAM because the UI task writes NVS.
 - JSON allocation hooks are installed once in `app_main`, before tasks, to prefer PSRAM for cJSON nodes. LCD double buffers are 32 lines (30 KiB total internal DMA RAM); keep SPI bus and display geometry unchanged when tuning buffers.
 - Language rebuilds switch through a temporary screen and delete the old object tree before constructing the replacement. Keeping two complete eight-page trees alive briefly exhausted internal RAM on the real board.
 - **Secrets.** `server/secrets/`, `server/certs/hub.key` and the Bemfa UID are never committed or printed:
