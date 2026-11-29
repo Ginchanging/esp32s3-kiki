@@ -34,7 +34,7 @@ Everything goes through `./esp.sh`. ESP-IDF v6.1 must be at `~/esp/esp-idf-v6.1`
 ./esp.sh sit [status|on|off|range 120|demo]   # LD2402 desk presence and Kiki's stretch reminder
 ./esp.sh cat diary [week]       # write Kiki's diary / weekly report now
 ./esp.sh sign dnd|onair|brb|sleep|off|custom "文字" · wheel "a,b,c"|reset · music "歌名" "歌手"|off · ext sfx 1..5
-BEMFA_UID=... python3 scripts/now_playing.py [--once] [--dry-run]   # Mac Now Playing -> Bemfa kikimusic
+BEMFA_UID=... python3 scripts/now_playing.py [--once] [--dry-run] [--no-cover] [--save-cover c.rgb565]   # Mac Now Playing -> Bemfa kikimusic (+ covers via the hub)
 
 ./esp.sh sim [fixtures/x.json]  # simulator window (keys listed at top of sim/main.c)
 ./esp.sh sim fixtures/23_sit.json --tool sit   # radar view with synthetic readings
