@@ -1,9 +1,10 @@
 /*
  * macOS simulator for the ESP32-S3 desk dashboard.
  *
- * Interactive:  dash_sim [fixtures/ok.json] [--lang zh|en] [--tool pomodoro|calendar|sit|health|arcade|sign|music|wifi] [--sit-demo]
+ * Interactive:  dash_sim [fixtures/ok.json] [--lang zh|en] [--tool pomodoro|calendar|sit|health|arcade|sign|music|wifi] [--sit-demo] [--spectrum]
  *   mouse = touch (tap Kiki = meow, long-press Kiki = pomodoro), drag to swipe pages,
- *           drag up on the room = Tools, drag down on the Tools menu = room
+ *           drag up on the room = Tools, drag down on the Tools menu = room,
+ *           drag down on the room = control center (brightness, volume, mute)
  *   1..9  load the Nth fixture in the same folder      <- / ->  previous / next page (wraps)
  *   s / f / x  CI passed / failed / started            d / u   server down / back up
  *   m     Muse alert                                    p       pomodoro start/pause
@@ -14,8 +15,12 @@
  *   y / Y Kiki's diary / weekly report (normally written at 23:00, weekly on Sundays)
  *   [ / ] knob: turn (page context)    { / }  knob: press + turn (pages)
  *   k / K knob: context click / long press (pomodoro)
+ *         in Wifi, turn to open Spectrum and select channels; click to go back
  *   g     Now Playing on/off                      z       cycle the status sign (Tools > Status)
  *   G     labelled demo cover on/off (tap the music stage for the full-screen player)
+ *   down / up  open / close the control center   ([ ] = volume, { } = brightness while open)
+ *   o     focus: off -> quiet -> sleep (screen off; a click or key lights it for 30 s)
+ *   O     full-screen clock on/off (<- / -> or [ / ] cycles styles while open)
  *   q     quit
  *   A second small window shows the virtual status LED.
  *
@@ -32,13 +37,20 @@
  *            [--mi-done]              (Mi Home washer-done message + popup)
  *            [--diary day|week]       (Kiki's diary + popup)
  *            [--wifi-fault auth:5]    (Wi-Fi tool offline explanation, <stage>:<reason>)
+ *            [--spectrum]            (opens Wifi > Spectrum with 62 synthetic rows)
  *            [--ext-ota 42|reboot|done|failed|rolled|mismatch|old]  (extension firmware line)
  *            [--hotspot-alert new|away]  (hotspot alert message + popup)
  *            [--knob 'turn:1;wait:150;turn:-1;wait:150;turn:1;wait:150;turn:-1']
  *              click|long|release|turn:N|hold:N|wait:MS, separated by semicolons
+ *            [--cc] [--volume 0..100] [--muted] [--brightness 10..100] [--no-speaker]
+ *            [--focus quiet|sleep] [--sleep-window HH:MM-HH:MM]  (no automatic sleep without it)
+ *            [--clock 0..6]           (open full-screen clock in style 0..6)
+ *                                     (control center, opened before --knob/--swipe run)
+ *            [--swipe 'x0,y0,x1,y1;tap:x,y,n;hold:x,y,MS;wait:MS;muse;lang;ota;ota-clear']  (fake finger; prints pages,
+ *                                      tools and whether the control center is open)
  *
  * Fixtures are hub JSON (/api/device/status) plus an optional "_sim" object
- * describing device-side state (Wi-Fi, MQTT, sensor, Muse history, now).
+ * describing device-side state (Wi-Fi, MQTT, sensor, Muse history, now, ext_link).
  */
 #include <dirent.h>
 #include <stdio.h>
@@ -66,18 +78,77 @@ static dash_sit_status_t fixture_sit = {.enabled = true, .range_cm = DASH_SIT_RA
 static const char *const tool_names[DASH_TOOL_COUNT] = {"none", "pomodoro", "calendar", "sit", "health",
                                                         "arcade", "sign", "music", "wifi"};
 static const char *const sign_names[DASH_SIGN_COUNT] = {"off", "dnd", "onair", "brb", "sleep", "custom"};
-static const char *const sfx_names[DASH_SFX_COUNT] = {"none", "tick", "catch", "bonus", "miss", "win"};
+static const char *const sfx_names[DASH_SFX_COUNT] = {
+    "none", "tick", "catch", "bonus", "miss", "win", "pet", "pomo_done",
+};
 static const char *music_arg, *sign_arg; /* --music "title - artist", --sign dnd | custom:<text> */
 static const char *cover_arg;            /* --cover demo | file.rgb565 */
+static bool sim_spectrum;                /* --spectrum opens Wifi > Spectrum */
 
 static void sim_sfx(dash_sfx_t sfx)
 {
     printf("[sim] sfx=%s\n", (unsigned)sfx < DASH_SFX_COUNT ? sfx_names[sfx] : "?");
 }
 
-static void sim_arcade_save(uint32_t best, bool muted)
+static void sim_arcade_save(uint32_t best)
 {
-    printf("[sim] arcade best=%u muted=%d\n", (unsigned)best, muted);
+    printf("[sim] arcade best=%u\n", (unsigned)best);
+}
+
+/* Control center levels (the board keeps them in NVS dash/sfx_vol, sfx_mute, lcd_bl). */
+static int sim_volume = 50, sim_brightness = 100;
+static bool sim_muted, sim_cc, sim_no_speaker; /* --no-speaker = _sim.ext_link false */
+
+static void sim_volume_cb(int volume, bool muted, bool commit)
+{
+    printf("[sim] volume=%d muted=%d commit=%d\n", volume, muted, commit);
+}
+
+static void sim_brightness_cb(int percent, bool commit)
+{
+    printf("[sim] brightness=%d commit=%d\n", percent, commit);
+}
+
+/* Focus. The simulator has no automatic sleep unless --sleep-window asks for one, so
+ * screenshots never depend on when they are taken. */
+static const char *const focus_names[DASH_FOCUS_COUNT] = {"off", "quiet", "sleep"};
+static int sim_focus = -1, sim_sleep_from = -1, sim_sleep_to = -1;
+static int sim_clock = -1;
+
+static void sim_clock_style_cb(int style)
+{
+    printf("[sim] clock_style=%d\n", style);
+}
+
+static void sim_focus_cb(const dash_focus_state_t *f)
+{
+    printf("[sim] focus manual=%s window=%02d:%02d-%02d:%02d until=%lld skip=%lld\n",
+           focus_names[f->manual < DASH_FOCUS_COUNT ? f->manual : 0], f->from_min / 60, f->from_min % 60,
+           f->to_min / 60, f->to_min % 60, (long long)f->manual_until, (long long)f->skip_until);
+}
+
+static void sim_focus_setup(void)
+{
+    dash_focus_state_t f;
+    dash_focus_init(&f);
+    f.from_min = f.to_min = 0;
+    if (sim_sleep_from >= 0) {
+        f.from_min = (uint16_t)sim_sleep_from;
+        f.to_min = (uint16_t)sim_sleep_to;
+    }
+    dash_ui_focus_restore(&f);
+    dash_ui_set_focus_cb(sim_focus_cb);
+    dash_ui_set_clock_style_cb(sim_clock_style_cb);
+}
+
+static bool parse_window(const char *v)
+{
+    int h0, m0, h1, m1;
+    if (sscanf(v, "%d:%d-%d:%d", &h0, &m0, &h1, &m1) != 4 || h0 < 0 || h0 > 23 || h1 < 0 || h1 > 23 ||
+        m0 < 0 || m0 > 59 || m1 < 0 || m1 > 59) return false;
+    sim_sleep_from = h0 * 60 + m0;
+    sim_sleep_to = h1 * 60 + m1;
+    return true;
 }
 static dash_wifi_status_t sim_wifi = {
     .paired = true, .have_profile = true, .online = true,
@@ -224,6 +295,7 @@ static void apply_sim_section(const char *json, size_t len)
     state.mqtt_configured = true;
     state.mqtt_connected = true;
     state.sensor_valid = false;
+    state.ext_link = true;
     state.fetch_failures = 0;
     state.muse_count = 0;
     fixture_now = 0;
@@ -253,6 +325,9 @@ static void apply_sim_section(const char *json, size_t len)
         }
         if ((v = cJSON_GetObjectItemCaseSensitive(sim, "clock_valid")) && cJSON_IsBool(v)) {
             state.clock_valid = cJSON_IsTrue(v);
+        }
+        if ((v = cJSON_GetObjectItemCaseSensitive(sim, "ext_link")) && cJSON_IsBool(v)) {
+            state.ext_link = cJSON_IsTrue(v);
         }
         const cJSON *sensor = cJSON_GetObjectItemCaseSensitive(sim, "sensor");
         if (cJSON_IsObject(sensor)) {
@@ -525,6 +600,70 @@ static bool wifi_request(bool direct)
     return true;
 }
 
+/* Synthetic campus beacons. The associated hotspot is already excluded. */
+static const dash_spec_ap_t spectrum_aps[] = {
+    {1, 0, -54}, {1, 0, -60}, {1, 0, -63}, {1, 0, -66}, {1, 0, -70},
+    {1, 1, -75}, {1, 0, -78}, {1, 0, -82}, {1, 0, -87}, {3, 0, -76},
+    {6, 0, -45}, {6, 0, -52}, {6, 0, -55}, {6, 0, -60}, {6, 0, -63}, {6, 0, -66},
+    {6, 0, -68}, {6, 0, -70}, {6, 0, -73}, {6, 0, -76}, {6, 0, -80}, {6, 1, -82}, {6, 0, -88},
+    {9, 0, -77}, {11, 0, -61}, {11, 0, -68}, {11, 0, -72}, {11, 0, -76},
+    {11, -1, -79}, {11, 0, -82}, {11, 0, -86}, {11, 0, -89}, {13, 0, -79}, {13, 0, -86},
+};
+enum { SPEC_STEP_MS = 220, SPEC_HISTORY_ROWS = 62 };
+static dash_spec_acc_t spectrum_acc;
+static dash_spectrum_t spectrum;
+static uint32_t spectrum_rng = 0x24a0cafe;
+static uint8_t spectrum_next_ch = 1;
+
+static uint32_t spectrum_random(void)
+{
+    spectrum_rng ^= spectrum_rng << 13;
+    spectrum_rng ^= spectrum_rng >> 17;
+    spectrum_rng ^= spectrum_rng << 5;
+    return spectrum_rng;
+}
+
+static void spectrum_step(void)
+{
+    unsigned ch = spectrum_next_ch;
+    if (ch == 1) dash_spectrum_acc_reset(&spectrum_acc);
+    for (unsigned i = 0; i < sizeof(spectrum_aps) / sizeof(spectrum_aps[0]); ++i) {
+        dash_spec_ap_t ap = spectrum_aps[i];
+        if (ap.primary != ch || spectrum_random() % 100 < 15) continue;
+        ap.rssi += (int)(spectrum_random() % 9) - 4;
+        dash_spectrum_acc_add(&spectrum_acc, ap);
+    }
+    if (ch == DASH_SPEC_CHANNELS) {
+        uint32_t seq = spectrum.seq + 1;
+        dash_spectrum_acc_finish(&spectrum_acc, &spectrum);
+        spectrum.seq = seq;
+        spectrum.sweep_ms = SPEC_STEP_MS * DASH_SPEC_CHANNELS;
+    }
+    spectrum.home_ch = sim_wifi.online ? 6 : 0;
+    spectrum.sweep_ch = ch;
+    spectrum_next_ch = ch == DASH_SPEC_CHANNELS ? 1 : ch + 1;
+    dash_ui_set_spectrum(&spectrum);
+}
+
+static bool spectrum_can_scan(void)
+{
+    bool main_ota = state.ota.phase > DASH_OTA_IDLE && state.ota.phase < DASH_OTA_SUCCEEDED;
+    bool ext_ota = sim_wifi.ext_ota > DASH_EXT_OTA_IDLE && sim_wifi.ext_ota < DASH_EXT_OTA_SUCCEEDED;
+    return dash_ui_spectrum_active() && !dash_ui_screen_off() && !main_ota && !ext_ota;
+}
+
+static void spectrum_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    if (spectrum_can_scan()) {
+        spectrum_step();
+    } else if (spectrum.sweep_ch) {
+        spectrum.sweep_ch = 0;
+        spectrum_next_ch = 1;
+        dash_ui_set_spectrum(&spectrum);
+    }
+}
+
 /* ------------------------------------------------------------- headless shot */
 
 static uint16_t shot_fb[DASH_UI_W * DASH_UI_H];
@@ -600,15 +739,20 @@ static void swipe(int x0, int y0, int x1, int y1)
     run_for(800);
 }
 
+static void touch_for(int x, int y, int ms)
+{
+    fake_x = x, fake_y = y;
+    fake_pressed = true;
+    run_for(ms);
+    fake_pressed = false;
+    run_for(120);
+}
+
 /* n quick taps at (x, y): 60 ms down, 120 ms up */
 static void taps(int x, int y, int n)
 {
-    fake_x = x, fake_y = y;
     for (int i = 0; i < n; ++i) {
-        fake_pressed = true;
-        run_for(60);
-        fake_pressed = false;
-        run_for(120);
+        touch_for(x, y, 60);
     }
     run_for(800);
 }
@@ -685,12 +829,17 @@ static void select_initial_view(int page, dash_tool_t tool)
 {
     dash_ui_set_sfx_cb(sim_sfx);
     dash_ui_set_arcade_save_cb(sim_arcade_save);
+    dash_ui_set_volume_cb(sim_volume_cb);
+    dash_ui_set_brightness_cb(sim_brightness_cb);
+    dash_ui_levels_restore(sim_brightness, sim_volume, sim_muted);
+    sim_focus_setup();
     dash_ui_set_sit_status(&fixture_sit);
     dash_ui_set_wifi_status(&sim_wifi);
     apply_music(music_arg, fixture_now ? fixture_now : (int64_t)time(NULL));
     apply_cover(cover_arg);
     if (tool != DASH_TOOL_NONE) dash_ui_open_tool(tool);
     else dash_ui_set_page(page, false);
+    if (sim_spectrum) dash_ui_open_spectrum();
     if (sign_arg) {
         const char *custom = !strncmp(sign_arg, "custom:", 7) ? sign_arg + 7 : NULL;
         int mode = custom ? DASH_SIGN_CUSTOM : name_index(sign_arg, sign_names, DASH_SIGN_COUNT);
@@ -715,6 +864,7 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
         return 1;
     }
     apply_ota_demo();
+    if (sim_no_speaker) state.ext_link = false;
     int64_t now = now_arg ? now_arg : fixture_now ? fixture_now : (int64_t)time(NULL);
     calendar_shot_now = now;
     dash_ui_set_mi_cb(mi_request);
@@ -730,6 +880,11 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
         dash_msg_push(&state, DASH_SRC_IPHONE, DASH_MSG_INFO, "", iphone, now);
     }
     dash_ui_update(&state, now);
+    if (sim_focus > 0) dash_ui_focus_choose((dash_focus_t)sim_focus); /* before any notice */
+    if (sim_spectrum && spectrum_can_scan()) {
+        for (int i = 0; i < SPEC_HISTORY_ROWS * DASH_SPEC_CHANNELS + 7; ++i) spectrum_step();
+    }
+    lv_timer_create(spectrum_tick, SPEC_STEP_MS, NULL);
     if (act >= 0) {
         dash_ui_debug_activity(act);
     }
@@ -783,14 +938,23 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
         dash_ui_show_agent(&state.muse[0], 0);
         printf("diary (%zu bytes): %s\n", strlen(m.text), m.text);
     }
+    if (sim_cc) {
+        dash_ui_update(&state, now); /* the speaker line follows the fixture */
+        dash_ui_cc_show(true);
+        run_for(300); /* the slide in */
+    }
+    if (sim_clock >= 0) {
+        dash_ui_clock_style_restore(sim_clock);
+        dash_ui_clock_open();
+    }
+    if (flyover) dash_ui_debug_flyover();
+    if (sit_demo) dash_ui_show_sit(true);
     if (knob) {
         if (!knob_sequence(knob)) {
             fprintf(stderr, "invalid --knob sequence\n");
             return 2;
         }
     }
-    if (flyover) dash_ui_debug_flyover();
-    if (sit_demo) dash_ui_show_sit(true);
     if (swipes) { /* "wait:6500;tap:x,y,n;..." also tests timed, actionable notifications */
         lv_indev_t *finger = lv_indev_create();
         lv_indev_set_type(finger, LV_INDEV_TYPE_POINTER);
@@ -803,23 +967,39 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
             int x0, y0, x1, y1, n, used = 0;
             int before = dash_ui_get_page();
             dash_tool_t before_tool = dash_ui_get_tool();
+            int before_cc = dash_ui_cc_is_open();
+            int before_clk = dash_ui_clock_is_open();
             if (sscanf(q, "wait:%d%n", &n, &used) == 1) {
                 run_for(n);
-                printf("wait %d ms page=%d tool=%s\n", n, dash_ui_get_page(), tool_names[dash_ui_get_tool()]);
+                printf("wait %d ms page=%d tool=%s cc=%d clock=%d style=%d\n", n, dash_ui_get_page(),
+                       tool_names[dash_ui_get_tool()], dash_ui_cc_is_open(), dash_ui_clock_is_open(),
+                       dash_ui_clock_get_style());
             } else if (!strncmp(q, "muse", 4)) {
                 dash_ui_show_muse("Muse priority test", now, 6000);
                 used = 4;
             } else if (!strncmp(q, "lang", 4)) {
                 dash_ui_set_lang(dash_ui_get_lang() == DASH_LANG_ZH ? DASH_LANG_EN : DASH_LANG_ZH);
                 used = 4;
+            } else if (!strncmp(q, "ota-clear", 9)) {
+                state.ota = (dash_ota_status_t){0};
+                dash_ui_update(&state, now);
+                used = 9;
+            } else if (!strncmp(q, "ota", 3)) {
+                state.ota = (dash_ota_status_t){.phase = DASH_OTA_DOWNLOADING, .total = 100, .received = 42};
+                dash_ui_update(&state, now);
+                used = 3;
+            } else if (sscanf(q, "hold:%d,%d,%d%n", &x0, &y0, &n, &used) == 3 && n > 0 && n <= 60000) {
+                touch_for(x0, y0, n);
             } else if (sscanf(q, "tap:%d,%d,%d%n", &x0, &y0, &n, &used) == 3) {
                 taps(x0, y0, n);
-                printf("tap x%d at %d,%d  page %d -> %d  tool %s -> %s\n", n, x0, y0, before, dash_ui_get_page(),
-                       tool_names[before_tool], tool_names[dash_ui_get_tool()]);
+                printf("tap x%d at %d,%d  page %d -> %d  tool %s -> %s  cc %d -> %d  clock %d -> %d style=%d\n", n, x0,
+                       y0, before, dash_ui_get_page(), tool_names[before_tool], tool_names[dash_ui_get_tool()],
+                       before_cc, dash_ui_cc_is_open(), before_clk, dash_ui_clock_is_open(), dash_ui_clock_get_style());
             } else if (sscanf(q, "%d,%d,%d,%d%n", &x0, &y0, &x1, &y1, &used) == 4) {
                 swipe(x0, y0, x1, y1);
-                printf("swipe %d,%d->%d,%d  page %d -> %d  tool %s -> %s\n", x0, y0, x1, y1, before, dash_ui_get_page(),
-                       tool_names[before_tool], tool_names[dash_ui_get_tool()]);
+                printf("swipe %d,%d->%d,%d  page %d -> %d  tool %s -> %s  cc %d -> %d  clock %d -> %d style=%d\n", x0,
+                       y0, x1, y1, before, dash_ui_get_page(), tool_names[before_tool], tool_names[dash_ui_get_tool()],
+                       before_cc, dash_ui_cc_is_open(), before_clk, dash_ui_clock_is_open(), dash_ui_clock_get_style());
             } else {
                 break;
             }
@@ -859,6 +1039,7 @@ static void new_events_to_popups(void)
             dash_msg_push(&state, (dash_msg_src_t)m.src, (dash_msg_kind_t)m.kind, m.project, m.text, sim_now());
             led_timers.agent_until_ms = wall_ms() + 5000;
             led_timers.agent_kind = m.kind;
+            led_timers.agent_src = m.src;
             dash_ui_update(&state, sim_now());
             dash_ui_show_agent(&state.muse[0], 6000);
         } else {
@@ -917,6 +1098,7 @@ static void inject_agent(dash_msg_kind_t kind)
                   texts[kind], now);
     led_timers.agent_until_ms = wall_ms() + 5000;
     led_timers.agent_kind = (uint8_t)kind;
+    led_timers.agent_src = state.muse[0].src;
     dash_ui_update(&state, now);
     dash_ui_show_agent(&state.muse[0], 6000);
 }
@@ -963,6 +1145,13 @@ static void key_cb(lv_event_t *e)
         dash_ui_debug_cover(demo_cover);
         return;
     }
+    case 'o': /* focus: off -> quiet -> sleep */
+        dash_ui_focus_choose((dash_focus_t)((dash_ui_get_focus() + 1) % DASH_FOCUS_COUNT));
+        return;
+    case 'O': /* full-screen clock on/off */
+        if (dash_ui_clock_is_open()) dash_ui_clock_close();
+        else dash_ui_clock_open();
+        return;
     case 'z': /* cycle the status sign */
         dash_ui_sign_set((dash_sign_mode_t)((dash_ui_get_sign() + 1) % DASH_SIGN_CUSTOM), NULL);
         return;
@@ -1035,9 +1224,13 @@ static void key_cb(lv_event_t *e)
     } else if (k >= '1' && k <= '9') {
         select_fixture((int)(k - '1'));
     } else if (k == LV_KEY_LEFT) {
-        dash_ui_step_page(-1);
+        if (dash_ui_clock_is_open()) dash_ui_clock_step(-1);
+        else dash_ui_step_page(-1);
     } else if (k == LV_KEY_RIGHT) {
-        dash_ui_step_page(1);
+        if (dash_ui_clock_is_open()) dash_ui_clock_step(1);
+        else dash_ui_step_page(1);
+    } else if (k == LV_KEY_DOWN || k == LV_KEY_UP) {
+        dash_ui_cc_show(k == LV_KEY_DOWN);
     } else if (k == 'm' || k == 'M') {
         static int next;
         const char *text = muse_samples[next++ % 4];
@@ -1087,6 +1280,8 @@ static void tick_led(void)
 {
     int64_t ms = wall_ms();
     dash_ui_get_status(&state.night, &state.pomo_phase, &state.pomo_percent);
+    state.sign_mode = (uint8_t)dash_ui_get_sign();
+    state.focus = (uint8_t)dash_ui_get_focus();
     dash_led_pattern_t p = dash_led_pattern(&state, &led_timers, sim_now(), ms);
     uint8_t r, g, b;
     dash_led_color_ex(p, &led_timers, ms, state.pomo_percent, &r, &g, &b);
@@ -1146,12 +1341,20 @@ static int run_interactive(const char *fixture, int page, dash_tool_t tool, dash
     dash_ui_create(disp, lang);
     select_initial_view(page, tool);
     dash_ui_update(&state, sim_now());
+    lv_timer_create(spectrum_tick, SPEC_STEP_MS, NULL);
+    if (sim_focus > 0) dash_ui_focus_choose((dash_focus_t)sim_focus);
+    if (sim_cc) dash_ui_cc_show(true);
+    if (sim_clock >= 0) {
+        dash_ui_clock_style_restore(sim_clock);
+        dash_ui_clock_open();
+    }
     if (sit_demo) dash_ui_show_sit(true);
 
     /* keyboard: an invisible focused object on the top layer receives LV_EVENT_KEY */
     lv_group_t *g = lv_group_create();
     lv_obj_t *sink = lv_obj_create(lv_layer_sys());
     lv_obj_set_size(sink, 1, 1);
+    lv_obj_set_clickable(sink, false);
     lv_obj_set_style_opa(sink, LV_OPA_TRANSP, 0);
     lv_obj_add_event_cb(sink, key_cb, LV_EVENT_KEY, NULL);
     lv_group_add_obj(g, sink);
@@ -1226,6 +1429,38 @@ int main(int argc, char **argv)
             flyover = true;
         } else if (!strcmp(a, "--sit-demo")) {
             sit_demo = true;
+        } else if (!strcmp(a, "--spectrum")) {
+            sim_spectrum = true;
+        } else if (!strcmp(a, "--cc")) {
+            sim_cc = true;
+        } else if (!strcmp(a, "--muted")) {
+            sim_muted = true;
+        } else if (!strcmp(a, "--no-speaker")) {
+            sim_no_speaker = true;
+        } else if (!strcmp(a, "--focus") && v) {
+            sim_focus = name_index(v, focus_names, DASH_FOCUS_COUNT);
+            if (sim_focus < 0) {
+                fprintf(stderr, "--focus expects off, quiet or sleep\n");
+                return 2;
+            }
+            ++i;
+        } else if (!strcmp(a, "--sleep-window") && v) {
+            if (!parse_window(v)) {
+                fprintf(stderr, "--sleep-window expects HH:MM-HH:MM\n");
+                return 2;
+            }
+            ++i;
+        } else if (!strcmp(a, "--clock") && v) {
+            sim_clock = atoi(v);
+            if (sim_clock < 0 || sim_clock >= DASH_CLOCK_STYLES) {
+                fprintf(stderr, "--clock expects 0..%d\n", DASH_CLOCK_STYLES - 1);
+                return 2;
+            }
+            ++i;
+        } else if (!strcmp(a, "--volume") && v) {
+            sim_volume = atoi(v), ++i;
+        } else if (!strcmp(a, "--brightness") && v) {
+            sim_brightness = atoi(v), ++i;
         } else if (!strcmp(a, "--act") && v) {
             act = atoi(v), ++i;
         } else if (!strcmp(a, "--react") && v) {
@@ -1267,6 +1502,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (sim_spectrum) tool = DASH_TOOL_WIFI;
     /* Keep the two former tool-page screenshot numbers usable at the CLI boundary. */
     if (tool == DASH_TOOL_NONE && page == 7) tool = DASH_TOOL_CALENDAR;
     if (tool == DASH_TOOL_NONE && page == 8) tool = DASH_TOOL_HEALTH;

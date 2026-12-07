@@ -11,6 +11,8 @@ from pathlib import Path
 import serial
 from serial.tools.list_ports import comports
 
+from boot_reasons import counters, describe
+
 
 PREFIX = "@sysu "
 MAX_CREDENTIAL_BYTES = 127
@@ -140,6 +142,9 @@ def show_message(line):
             print("板载配置分区读取失败。", flush=True)
         if fields.get("reset") == "9":
             print("本次启动前发生过低电压复位。", flush=True)
+    elif label == "boot":
+        extra = counters(fields)
+        print(f"本次启动原因 · {describe(fields.get('reason'))}" + (f" · {extra}" if extra else ""), flush=True)
     elif label == "cold_boot" and not fields:
         print("独立供电 · 还没有这份登录配置的冷启动记录。", flush=True)
     elif label == "cold_power":
@@ -181,6 +186,12 @@ def show_message(line):
         print(f"[AI 推送] {decode_hex(fields['text'])}", flush=True)
     elif label == "dash":
         show_dash(fields)
+    elif label == "focus" and "mode" in fields:
+        mode = {"0": "关", "1": "勿扰", "2": "睡眠"}.get(fields["mode"], fields["mode"])
+        start, end = int(fields.get("from", 0)), int(fields.get("to", 0))
+        window = "已关闭" if start == end else f"{start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d}"
+        screen = " · 屏幕已关" if fields.get("screen_off") == "1" else ""
+        print(f"  专注模式 {mode} · 自动睡眠 {window}{screen}", flush=True)
     elif label == "flights":
         status = {"0": "等待数据", "1": "实时", "2": "数据过期", "3": "连接中断", "4": "未配置"}.get(fields.get("status"), "未知")
         age = fields.get("age", "-1")
@@ -252,6 +263,8 @@ def show_message(line):
         if "udp" in fields:
             service = "已监听" if fields["udp"] == "1" else f"未监听，错误码 {fields.get('udp_err')}"
             print(f"  外设服务 {service} · 已回包 {fields.get('replies', '0')} 次", flush=True)
+        if "volume" in fields:
+            print(f"  喇叭音量 {fields['volume']}%（50% = 原来的音量）", flush=True)
         if fields.get("temp_age_ms") == "4294967295":
             print("  SHT30 暂无有效读数", flush=True)
         else:
@@ -280,6 +293,10 @@ def show_message(line):
             selected = "等待配对"
         print(f"主板 · {selected} · 副板响应 {fields.get('replies')} 次 · 超时 {fields.get('timeouts')} 次 · "
               f"最大往返 {fields.get('max_rtt_ms')} ms", flush=True)
+        if "volume" in fields:
+            volume = "未设置" if fields["volume"] == "-1" else f"{fields['volume']}%"
+            print(f"  喇叭音量 {volume} · 音量包已发 {fields.get('volume_sent')} 次 · "
+                  f"音效已发 {fields.get('sfx_sent')} 次", flush=True)
     else:
         print(line, flush=True)
 
@@ -376,8 +393,8 @@ def extension_command(args, device):
     if args.action == "ext-song":
         return 0 if any(r.startswith("ext_song ok=1") for r in device.request("EXT SONG")) else 1
     if args.action == "ext-sfx":
-        if args.value not in ("1", "2", "3", "4", "5"):
-            raise ValueError("用法：ext sfx 1..5（1 转盘哒、2 接鱼、3 金鱼、4 失误、5 胜利）")
+        if args.value not in ("1", "2", "3", "4", "5", "6", "7"):
+            raise ValueError("用法：ext sfx 1..7（1 转盘过格、2 接鱼、3 金鱼、4 失误、5 停盘或破纪录、6 摸头、7 专注结束）")
         return 0 if any(r.startswith("ext_sfx queued=1") for r in device.request(f"EXT SFX {args.value}")) else 1
     if args.action == "ext-resume":
         replies = device.request("EXT UPSTREAM RESUME", timeout=5)
@@ -529,32 +546,35 @@ def main():
     parser = argparse.ArgumentParser(description="ESP32 校园网 USB 串口工具")
     parser.add_argument("action", choices=("flash", "setup", "status", "scan", "retry", "clear",
                                            "dash", "token", "bemfa", "lang", "demo", "muse",
-                                           "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit",
-                                           "music", "cover", "sign", "wheel",
+                                           "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit", "spectrum",
+                                           "music", "cover", "sign", "wheel", "vol", "cc", "focus", "sleep", "clock",
                                            "ext-flash", "ext-setup", "ext-ap", "ext-status", "ext-pair",
                                            "ext-campus", "ext-hotspot", "ext-resume", "ext-tone",
                                            "ext-song", "ext-sfx"))
     parser.add_argument("value", nargs="?",
                         help="lang: zh/en；demo: ok/gh_failed/gh_running/server_down/flight/health/off；"
-                             "muse: 提醒文字；led: GPIO 号或 off；token/bemfa: clear；sit: status/on/off/range <cm>/demo")
+                             "muse: 提醒文字；led: GPIO 号或 off；token/bemfa: clear；"
+                             "sit: status/on/off/range <cm>/demo；spectrum: on/off")
     parser.add_argument("--port", help="指定串口，例如 COM5 或 /dev/cu.usbmodem1101")
     parser.add_argument("--bootloader", action="store_true", help="已手动进入下载模式")
     parser.add_argument("--recover", action="store_true", help="USB 恢复到 ota_0（保留配置和另一固件槽）")
     parser.add_argument("--value-file", help="token/bemfa：从文件读取，而不是隐藏输入")
     parser.add_argument("--mac", help="副板 ROM 显示的 MAC 地址")
     parser.add_argument("--adopt-factory", action="store_true",
-                        help="仅副板首次安装，覆盖已识别的出厂布局且跳过整片备份")
+                        help="仅首次安装：覆盖已识别的 N16R8 出厂布局且跳过整片备份（主板需同时指定 --port）")
     args = parser.parse_args()
     try:
         if args.action == "ext-flash":
             if not args.port or not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", (args.mac or "").lower()):
                 raise ValueError("副板烧录需要显式指定 --port 和 --mac。")
-        elif args.mac or args.adopt_factory:
-            raise ValueError("--mac 和 --adopt-factory 仅用于 ext flash。")
+        elif args.mac:
+            raise ValueError("--mac 仅用于 ext flash。")
+        elif args.adopt_factory and (args.action != "flash" or not args.port):
+            raise ValueError("--adopt-factory 仅用于首次 flash / ext flash，并且要用 --port 指定这块新板的串口。")
         port = choose_port(args.port)
         print(f"正在连接 {port}…", flush=True)
         if args.action == "flash":
-            return flash(port, args.bootloader, args.recover)
+            return flash(port, args.bootloader, args.recover, adopt_vendor=args.adopt_factory)
         if args.action == "ext-flash":
             return flash(port, args.bootloader, args.recover, extension_mac=args.mac.lower(),
                          adopt_vendor=args.adopt_factory)
@@ -596,6 +616,12 @@ def main():
                 command = " ".join((args.value or "status").split())
                 replies = device.request(f"SIT {command}")
                 return 0 if any(r.startswith(("sit enabled=", "sit demo=")) for r in replies) else 1
+            if args.action == "spectrum":
+                command = (args.value or "").strip()
+                if command not in ("", "on", "off"):
+                    raise ValueError("用法：spectrum [on|off]")
+                replies = device.request("SPECTRUM" + (f" {command}" if command else ""))
+                return 0 if any(r.startswith("spectrum on=") for r in replies) else 1
             if args.action in ("lang", "demo", "led", "wifips"):
                 if not args.value:
                     raise ValueError(f"{args.action} 需要一个参数。")
@@ -627,6 +653,31 @@ def main():
                 if value not in ("demo", "off"):
                     raise ValueError("用法：cover demo|off（带 DEMO 标记的演示封面）")
                 return 0 if any(r.startswith("cover ") for r in device.request("COVER " + value)) else 1
+            if args.action == "vol":
+                value = (args.value or "").strip()
+                if not (value in ("mute", "unmute") or (value.isdigit() and 0 <= int(value) <= 100)):
+                    raise ValueError("用法：vol 0..100|mute|unmute（50 = 原来的音量）")
+                return 0 if any(r.startswith("vol request=") for r in device.request("VOL " + value)) else 1
+            if args.action == "focus":
+                value = (args.value or "").strip()
+                if value not in ("off", "quiet", "sleep"):
+                    raise ValueError("用法：focus quiet|sleep|off（quiet = 勿扰，sleep = 睡眠关屏）")
+                return 0 if any(r.startswith("focus request=") for r in device.request("FOCUS " + value)) else 1
+            if args.action == "sleep":
+                value = (args.value or "").strip()
+                if not (value == "off" or re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d-([01]?\d|2[0-3]):[0-5]\d", value)):
+                    raise ValueError("用法：sleep 02:00-06:00|off（每天自动睡眠的时间）")
+                return 0 if any(r.startswith("sleep window=") for r in device.request("SLEEP " + value)) else 1
+            if args.action == "cc":
+                value = (args.value or "open").strip()
+                if value not in ("open", "close"):
+                    raise ValueError("用法：cc open|close（首页下拉的控制中心）")
+                return 0 if any(r.startswith("cc ") for r in device.request("CC " + value)) else 1
+            if args.action == "clock":
+                value = (args.value or "on").strip()
+                if value not in ("on", "off", "next", "prev", "0", "1", "2", "3", "4", "5", "6"):
+                    raise ValueError("用法：clock on|off|next|prev|0..6（全屏时钟模式与样式）")
+                return 0 if any(r.startswith("clkface request=") for r in device.request("CLKFACE " + value)) else 1
             if args.action == "sign":
                 mode, _, text = (args.value or "").strip().partition(" ")
                 if mode == "custom":

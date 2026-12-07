@@ -1,4 +1,4 @@
-"""The 2x4 toolbox, the status sign, Now Playing and the knob arcade on the shared UI."""
+"""The 2x4 toolbox and its status sign, music, arcade and spectrum views."""
 
 import subprocess
 import sys
@@ -41,6 +41,28 @@ def main():
             _, out = run("--page", "3", "--swipe", f"tap:{x},{y},1;{BACK}")
             assert f"page 3 -> 3  tool none -> {tool}" in out, out
             assert f"page 3 -> 3  tool {tool} -> none" in out, out
+
+        x, y = CARDS["wifi"]
+        # x=234 is inside the entry's extra hit area, outside the visible button.
+        open_spectrum = f"tap:{x},{y},1;tap:234,39,1"
+        for lang in ("zh", "en"):
+            args = ("--lang", lang)
+            chart = frame("--page", "3", *args, "--swipe", f"{open_spectrum};wait:3100")
+            greens = [sum(g > 80 and g > 2 * r and g > b + 30
+                          for r, g, b in (pixel(chart, x, y) for x in range(20, 220)))
+                      for y in range(145, 152)]
+            assert max(greens) > 80, greens
+            assert frame("--page", "3", *args, "--swipe", f"{open_spectrum};{BACK}") == frame("--tool", "wifi", *args)
+            assert frame("--page", "3", *args, "--swipe", f"{open_spectrum};{BACK};{BACK}") == frame("--page", "3", *args)
+        filled = frame("--spectrum")
+        selected = frame("--spectrum", "--swipe", "tap:107,201,1")
+        assert pixel(filled, 81, 201) != pixel(selected, 81, 201)  # CH6's left edge
+        assert frame("--spectrum", "--knob", "turn:1") != filled
+        assert frame("--tool", "wifi", "--knob", "turn:1") != frame("--tool", "wifi")
+        assert frame("--spectrum", "--knob", "click;wait:500") == frame("--tool", "wifi")
+        assert frame("--spectrum", "--swipe", "lang") == frame("--tool", "wifi", "--lang", "en")
+        paused = ("--spectrum", "--ext-ota", "42")
+        assert frame(*paused, "--ms", "4000") == frame(*paused) != filled
 
         # Nothing scrolls on the menu or the room, so the vertical shortcut still works.
         _, out = run("--page", "3", "--swipe", "120,100,120,250")
@@ -130,10 +152,16 @@ def main():
         assert out.count("[sim] sfx=tick") >= 6 and "[sim] sfx=win" in out, out
         _, out = run("--tool", "arcade", "--knob", "click;wait:500;click;wait:60000")
         assert "[sim] sfx=miss" in out, out
-        # The mute switch silences the speaker and is saved.
+        # The speaker button is the control center's global mute: it silences the speaker and is saved.
         # (--knob runs before --swipe, so this one is all touch: mute, wheel card, Spin.)
         _, out = run("--tool", "arcade", "--swipe", "tap:212,39,1;tap:120,225,1;wait:300;tap:194,273,1;wait:6000")
-        assert "tool=arcade" in out and "[sim] sfx=" not in out and "[sim] arcade best=0 muted=1" in out, out
+        assert "tool=arcade" in out and "[sim] sfx=" not in out and "[sim] volume=50 muted=1 commit=1" in out, out
+        # Muted (or at 0 %) from the control center, the arcade stays silent too; a tap unmutes it.
+        for level in (("--muted",), ("--volume", "0")):
+            _, out = run("--tool", "arcade", *level, "--swipe", "tap:120,225,1;wait:300;tap:194,273,1;wait:6000")
+            assert "[sim] sfx=" not in out, (level, out)
+        _, out = run("--tool", "arcade", "--muted", "--swipe", "tap:212,39,1")
+        assert "[sim] volume=50 muted=0 commit=1" in out, out
         _, out = run("--tool", "arcade", "--swipe", "tap:120,225,1;wait:300;tap:194,273,1;wait:6000")
         assert "[sim] sfx=win" in out, out
         # The back button leaves a game for the arcade menu, then the arcade for Tools.

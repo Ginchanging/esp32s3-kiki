@@ -12,7 +12,7 @@ Apple Watch / 苹果健康 → iPhone HA App → HTTPS Caddy → 本机 HA
 
 ## 配置
 
-1. 将 `ha.kiki-home.top` 的 A 记录设为 hub 的 `8.138.138.222`，使域名满足所在托管环境的公网接入要求。
+1. 将 `ha.kiki-home.top` 的 A 记录设为 hub 的 `8.138.182.186`，使域名满足所在托管环境的公网接入要求。
 2. `cd server && ./deploy.sh hub`，然后 `./deploy.sh ha`。HA 保留原有账户、米家和 CalDAV 配置；启用 `mobile_app`。启动时先使用仅发布 `127.0.0.1:8123` 的 Docker 桥接网络；全新安装需按 README 的米家首次设置，经 SSH 隧道创建管理员账户、保存令牌后再次部署。HTTP 设置通过 HA 2026.10 的管理员 API 试运行、重启、验证并确认，监听 `127.0.0.1:8123`，只信任回环代理，确认后才切换到主机网络。旧 YAML `http:` 配置不再用于判断实际监听；验证失败保留隔离的引导容器。
 3. `./deploy.sh ha-proxy`。使用 Caddy 官方签名稳定软件源，导入单独的 `/etc/caddy/kiki-ha.caddy`；证书由 Caddy 自动申请、续期。保留其他 Caddy 配置及板子的固定证书 `:8443` 入口。
 4. 在 iPhone 官方 HA App 中手动连接 `https://ha.kiki-home.top`，登录已有 HA 账户。在「设置 → Companion App → 传感器 → Apple Health Sensors」启用需要的项目；若 App 版本需要，先在 Labs 开启健康功能。逐项允许读取，不开启无关健康项目。

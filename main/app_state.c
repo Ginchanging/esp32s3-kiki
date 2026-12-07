@@ -192,6 +192,7 @@ void app_agent_arrived(const dash_muse_msg_t *m, int64_t ts)
     dash_msg_push(st, (dash_msg_src_t)m->src, (dash_msg_kind_t)m->kind, m->project, m->text, ts);
     led_timers.agent_until_ms = esp_timer_get_time() / 1000 + (m->kind == DASH_MSG_DONE ? 5000 : 6000);
     led_timers.agent_kind = m->kind;
+    led_timers.agent_src = m->src;
     app_unlock(true);
 }
 

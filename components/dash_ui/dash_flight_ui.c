@@ -149,7 +149,10 @@ void dash_flight_ui_page_changed(void)
 }
 
 bool dash_flight_ui_scene_active(void) { return fl.playing; }
-bool dash_flight_ui_alert_pending(void) { return fl.playing || fl.notice || fl.pending_notice || fl.queued; }
+bool dash_flight_ui_alert_pending(void)
+{
+    return fl.playing || fl.notice || ((fl.pending_notice || fl.queued) && !dash_ui_flight_held());
+}
 
 static void scene_sky(void)
 {
@@ -204,7 +207,10 @@ static void scene_cat(int look)
 static void timer(lv_timer_t *t)
 {
     if (fl.notice && (int32_t)(lv_tick_get()-fl.notice_until) >= 0) close_notice();
-    if (dash_ui_alert_active()) { if (fl.playing || fl.notice) dash_flight_ui_interrupt(); return; }
+    if (dash_ui_alert_active() || dash_ui_flight_held()) {
+        if (fl.playing || fl.notice) dash_flight_ui_interrupt();
+        return;
+    }
     if ((int32_t)(lv_tick_get()-fl.block_until) < 0) return;
     if (fl.playing) {
         if (dash_ui_get_page() != DASH_PAGE_ROOM) { stop_scene(true); return; }

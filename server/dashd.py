@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ESP32 desk dashboard backend. Standard library only, Python >= 3.10.
 
-  dashd.py hub    HTTPS server on 8.138.138.222:8443
+  dashd.py hub    HTTPS server on 8.138.182.186:8443
                   GET  /api/device/status   (device token)  -> JSON for the ESP32
                   GET  /api/device/actions  (device token)  -> jobs or steps for a run attempt
                   POST /api/device/mi       (device token)  <- {"dev":"lamp","on":true,"bri":60}
@@ -273,6 +273,135 @@ class Ledger:
         return out
 
 
+# Reset reasons the firmware reports in X-Dash-Boot (main/app_boot.c).
+BOOT_REASONS = frozenset(("unknown", "power_on", "ext", "sw", "panic", "int_wdt", "task_wdt", "wdt",
+                          "deepsleep", "brownout", "sdio", "usb", "jtag", "efuse", "pwr_glitch", "cpu_lockup"))
+BOOT_COUNTERS = ("boots", "power_on", "brownout", "panic", "wdt")
+BOOT_HEADER = re.compile(r"reason=([a-z_]{1,16})(?:;boots=(\d{1,10});power_on=(\d{1,10});brownout=(\d{1,10});"
+                         r"panic=(\d{1,10});wdt=(\d{1,10}))?")
+
+
+def parse_boot_header(value):
+    """X-Dash-Boot -> {"reset": reason, boots, power_on, brownout, panic, wdt}; {} if absent or invalid.
+    Counters are present once the board has counted this boot in NVS."""
+    m = BOOT_HEADER.fullmatch(str(value or ""))
+    if not m or m[1] not in BOOT_REASONS:
+        return {}
+    out = {"reset": m[1]}
+    if m[2] is not None:
+        counts = [int(x) for x in m.groups()[1:]]
+        if counts[0] <= 0xFFFFFFFF and all(c <= counts[0] for c in counts[1:]):
+            out.update(zip(BOOT_COUNTERS, counts))
+    return out
+
+
+class DeviceLog:
+    """The main board's timeline, kept across hub restarts so an outage can be
+    diagnosed afterwards (./esp.sh devlog). One JSON line per boot (with the
+    board's reset reason and counters), per offline/online transition, and a
+    sample every 10 minutes while the board polls. Counters only."""
+    SAMPLE_S = 600
+    OFFLINE_S = 120       # four missed 30-s status polls
+    REBOOT_SLACK_S = 60   # boot-time estimate jitter for boards without counters
+    MAX_BYTES = 1024 * 1024
+    FIELDS = ("uptime_s", "heap_free", "heap_min", "reset") + BOOT_COUNTERS
+
+    def __init__(self, path, now=None):
+        self.path = path
+        self.lock = threading.Lock()
+        self.started = time.time() if now is None else now
+        self.last = None      # last accepted diagnostics sample
+        self.offline = False
+        self.last_write = 0
+        self._restore()
+
+    def _restore(self):
+        if not self.path:
+            return
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 65536))
+                lines = f.read().splitlines()
+        except OSError:
+            return
+        for raw in reversed(lines):
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("seen"), int) and isinstance(entry.get("uptime_s"), int):
+                self.last = {"received_at": entry["seen"], **{k: entry[k] for k in self.FIELDS if k in entry}}
+                self.offline = entry.get("event") == "offline"
+                self.last_write = entry.get("at", 0)
+                return
+
+    def _fields(self, sample):
+        return {k: sample[k] for k in self.FIELDS if k in sample}
+
+    def _append(self, entry):
+        self.last_write = entry["at"]
+        if not self.path:
+            return
+        try:
+            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                os.write(fd, (json.dumps(entry, separators=(",", ":")) + "\n").encode())
+                size = os.fstat(fd).st_size
+            finally:
+                os.close(fd)
+            if size > self.MAX_BYTES:
+                data = Path(self.path).read_bytes()
+                keep = data[len(data) // 2:]
+                keep = keep[keep.find(b"\n") + 1:]
+                tmp = Path(str(self.path) + ".tmp")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(keep)
+                tmp.replace(self.path)
+        except OSError as e:
+            log("device log: cannot write", e)
+
+    def _rebooted(self, prev, sample):
+        if sample["uptime_s"] < prev.get("uptime_s", -1):
+            return True
+        if "boots" in prev and "boots" in sample:
+            return prev["boots"] != sample["boots"]
+        boot_at = sample["received_at"] - sample["uptime_s"]
+        return abs(boot_at - (prev["received_at"] - prev.get("uptime_s", 0))) > self.REBOOT_SLACK_S
+
+    def record(self, sample):
+        """sample: accepted diagnostics (received_at, uptime_s, heap_*, optional boot fields)."""
+        with self.lock:
+            prev, now = self.last, sample["received_at"]
+            entry = {"at": now, "seen": now, **self._fields(sample)}
+            if prev is None:
+                entry["event"] = "seen"
+            elif self._rebooted(prev, sample):
+                entry.update(event="boot", gap_s=now - prev["received_at"], prev_seen=prev["received_at"],
+                             prev_uptime_s=prev.get("uptime_s"))
+            elif self.offline:
+                entry.update(event="online", gap_s=now - prev["received_at"])
+            elif now - self.last_write >= self.SAMPLE_S:
+                entry["event"] = "sample"
+            else:
+                entry = None
+            self.last, self.offline = dict(sample), False
+            if entry:
+                self._append(entry)
+
+    def check(self, now):
+        """Called every 30 s by the hub: note when the board stops polling."""
+        with self.lock:
+            if self.last is None or self.offline:
+                return
+            if now - max(self.last["received_at"], self.started) < self.OFFLINE_S:
+                return
+            self.offline = True
+            self._append({"at": int(now), "event": "offline", "seen": self.last["received_at"],
+                          **self._fields(self.last)})
+
+
 class Hub:
     def __init__(self, repo, server_names, github_token):
         self.lock = threading.Lock()
@@ -298,6 +427,7 @@ class Hub:
         self.covers = None  # CoverStore when music_token is configured
         self.health = HealthHub(None, {})
         self.device_diagnostics = {}
+        self.device_log = DeviceLog(state_path("device_log.jsonl"))
         self.ota = OTAStore()
         self.ext_ota = OTAStore(kind="ext")  # extension images, relayed by the main board
 
@@ -466,9 +596,11 @@ class Hub:
         except (ValueError, TypeError):
             return
         if 0 <= minimum <= free <= 512*1024 and 0 <= uptime <= 2147483647:
+            sample = {"received_at": int(time.time()), "heap_free": free, "heap_min": minimum,
+                      "uptime_s": uptime, **parse_boot_header(headers.get("X-Dash-Boot"))}
             with self.lock:
-                self.device_diagnostics = {"received_at": int(time.time()), "heap_free": free,
-                                           "heap_min": minimum, "uptime_s": uptime}
+                self.device_diagnostics = sample
+            self.device_log.record(sample)
 
     def snapshot(self):
         with self.lock:
@@ -1658,6 +1790,7 @@ def run_hub(args):
                 hub.report(metrics.collect(name))
             except OSError as e:
                 log("metrics error", e)
+            hub.device_log.check(time.time())
 
     hub.report(metrics.collect(name))
     threading.Thread(target=github_loop, daemon=True).start()
@@ -1746,7 +1879,7 @@ def post_report(hub_url, ca_file, token, payload):
 def run_agent(args):
     creds = cred_dir(args)
     token = read_cred(creds, "agent_token")
-    hub_url = os.environ.get("HUB_URL", "https://8.138.138.222:8443")
+    hub_url = os.environ.get("HUB_URL", "https://8.138.182.186:8443")
     name = os.environ.get("AGENT_NAME", socket.gethostname())
     metrics = Metrics(os.environ.get("SERVICES", ""))
     metrics.collect(name)

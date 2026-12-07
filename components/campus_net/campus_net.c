@@ -120,6 +120,16 @@ static int64_t next_retry_us; /* 0 = no retry scheduled */
 static volatile bool sntp_started;
 static volatile bool sntp_synced;
 
+#define SURVEY_SCAN_MS 120
+#define SURVEY_HOME_US 100000
+#define SURVEY_RESTART_US 1000000
+#define SURVEY_CHANNELS 13
+static atomic_uint survey_until_ms;
+/* The campus task owns the scan, scratch records and channel sequence. */
+static uint8_t survey_next_ch = 1;
+static bool survey_running;
+static int64_t survey_finished_us, survey_paused_us;
+
 static void notify_status(bool online, uint32_t ip, int rssi)
 {
     if (!hooks.on_status) {
@@ -397,8 +407,84 @@ static bool apply_hold_request(void)
     return !pause && err == ESP_OK;
 }
 
+static void survey_pause(void)
+{
+    if (!survey_running) return;
+    survey_running = false;
+    survey_paused_us = esp_timer_get_time();
+    hooks.on_survey(&(campus_survey_t){0});
+}
+
+static void survey_keep_ap(campus_survey_t *survey, const wifi_ap_record_t *record)
+{
+    unsigned at = survey->count;
+    if (at < CAMPUS_SURVEY_MAX_APS) {
+        ++survey->count;
+    } else {
+        at = 0;
+        for (unsigned i = 1; i < survey->count; ++i) {
+            if (survey->ap[i].rssi < survey->ap[at].rssi) at = i;
+        }
+        if (record->rssi <= survey->ap[at].rssi) return;
+    }
+    survey->ap[at] = (campus_survey_ap_t){
+        .primary = record->primary, .rssi = record->rssi,
+        .second = record->second == WIFI_SECOND_CHAN_ABOVE ? 1 : record->second == WIFI_SECOND_CHAN_BELOW ? -1 : 0,
+    };
+}
+
+static void survey_step(void)
+{
+    if (hooks.init_softap || !hooks.on_survey) return;
+    if (!campus_net_survey_requested() || !station_started || connecting || campus_net_route_pending()) {
+        survey_pause();
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    if (now - survey_finished_us < SURVEY_HOME_US) return;
+    if (hooks.survey_allowed && !hooks.survey_allowed()) {
+        survey_pause();
+        return;
+    }
+    if (survey_paused_us && now - survey_paused_us > SURVEY_RESTART_US) survey_next_ch = 1;
+    survey_paused_us = 0;
+
+    campus_survey_t survey = {.channel = survey_next_ch, .in_progress = true};
+    wifi_ap_record_t record;
+    uint8_t own_bssid[6];
+    bool exclude_own = false;
+    if (esp_wifi_sta_get_ap_info(&record) == ESP_OK) {
+        survey.home = record.primary;
+        exclude_own = campus_net_uses_hotspot();
+        if (exclude_own) memcpy(own_bssid, record.bssid, sizeof(own_bssid));
+    }
+    survey_running = true;
+    hooks.on_survey(&survey);
+    wifi_scan_config_t scan = {
+        .channel = survey.channel, .scan_type = WIFI_SCAN_TYPE_PASSIVE,
+        .scan_time.passive = SURVEY_SCAN_MS, .show_hidden = true,
+    };
+    esp_err_t err = esp_wifi_scan_start(&scan, true);
+    survey_finished_us = esp_timer_get_time();
+    uint16_t found = 0;
+    if (err == ESP_OK) err = esp_wifi_scan_get_ap_num(&found);
+    for (unsigned i = 0; err == ESP_OK && i < found; ++i) {
+        err = esp_wifi_scan_get_ap_record(&record);
+        if (err != ESP_OK) break;
+        if (record.primary != survey.channel) continue;
+        if (exclude_own && memcmp(own_bssid, record.bssid, sizeof(own_bssid)) == 0) continue;
+        survey_keep_ap(&survey, &record);
+    }
+    esp_wifi_clear_ap_list();
+    survey.in_progress = false;
+    survey.ok = err == ESP_OK;
+    hooks.on_survey(&survey);
+    survey_next_ch = survey.channel == SURVEY_CHANNELS ? 1 : survey.channel + 1;
+}
+
 static check_t scan_campus(void)
 {
+    survey_pause();
     check_t result = {.stage = CAMPUS_CHECK_SCAN_ERROR};
     wifi_scan_config_t scan = {.ssid = (uint8_t *)SSID};
     result.error = esp_wifi_scan_start(&scan, true);
@@ -599,6 +685,8 @@ static check_t run_check_inner(const profile_t *credentials);
 static check_t run_check(const profile_t *credentials)
 {
     connecting = true;
+    survey_pause();
+    survey_next_ch = 1;
     notify_status(false, 0, 0);
     check_t result = run_check_inner(credentials);
     portENTER_CRITICAL(&check_lock);
@@ -878,6 +966,7 @@ static void clear_profile(void)
 static bool switch_dashboard_route(bool direct)
 {
     if (hooks.route_switch_allowed && !hooks.route_switch_allowed()) return false;
+    survey_pause();
     if (direct) {
         if (campus_net_is_direct()) return campus_net_online();
         if (!have_profile || !valid_epoch(time(NULL))) {
@@ -1091,10 +1180,13 @@ static void campus_task(void *arg)
     for (;;) {
         usb_seen |= usb_serial_jtag_is_connected();
         unsigned char byte;
+        /* While surveying, poll at the tick granularity so rounding a 100 ms
+         * serial wait down never makes us spend another 100 ms on-channel. */
+        const TickType_t serial_wait = pdMS_TO_TICKS(campus_net_survey_requested() ? 10 : 100);
 #if CONFIG_ESP_CONSOLE_UART_DEFAULT
-        int received = uart_read_bytes(UART_NUM_0, &byte, 1, pdMS_TO_TICKS(100));
+        int received = uart_read_bytes(UART_NUM_0, &byte, 1, serial_wait);
 #else
-        int received = usb_serial_jtag_read_bytes(&byte, 1, pdMS_TO_TICKS(100));
+        int received = usb_serial_jtag_read_bytes(&byte, 1, serial_wait);
 #endif
         if (received == 1) {
             if (byte == '\n') {
@@ -1172,10 +1264,28 @@ static void campus_task(void *arg)
         portENTER_CRITICAL(&check_lock);
         next_retry_us = retry_at;
         portEXIT_CRITICAL(&check_lock);
+        survey_step();
     }
 }
 
 /* ------------------------------------------------------------------ public API */
+
+void campus_net_survey_keepalive(uint32_t ms)
+{
+    const uint32_t deadline = (uint32_t)(esp_timer_get_time() / 1000) + ms;
+    atomic_store(&survey_until_ms, ms ? (deadline ? deadline : 1) : 0);
+}
+
+bool campus_net_survey_requested(void)
+{
+    unsigned until = atomic_load(&survey_until_ms);
+    if (!until) return false;
+    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if ((int32_t)(until - now) > 0) return true;
+    /* Retire expired leases before the monotonic millisecond counter wraps. */
+    if (atomic_compare_exchange_strong(&survey_until_ms, &until, 0)) return false;
+    return until && (int32_t)(until - now) > 0;
+}
 
 bool campus_net_drop_hotspot_link(void)
 {

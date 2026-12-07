@@ -11,7 +11,9 @@
 #include "dash_model.h"
 #include "dash_actions.h"
 #include "dash_arcade.h"
+#include "dash_clock.h"
 #include "dash_sit.h"
+#include "dash_spectrum.h"
 #include "dash_wifi.h"
 #include "lvgl.h"
 
@@ -41,10 +43,20 @@ typedef void (*dash_ui_mi_cb_t)(const char *dev, int on, int bri);
 typedef void (*dash_ui_calendar_cb_t)(int32_t day, uint16_t offset);
 typedef uint32_t (*dash_ui_action_cb_t)(const dash_action_query_t *query); /* NULL cancels */
 typedef bool (*dash_ui_wifi_cb_t)(bool direct);
-/* Arcade sounds; the app decides whether the extension's speaker plays them (night, link). */
+/* UI sounds that pass the mute, night and Focus settings. */
 typedef void (*dash_ui_sfx_cb_t)(dash_sfx_t sfx);
-/* The fish game's best score or the arcade mute switch changed: persist them. */
-typedef void (*dash_ui_arcade_save_cb_t)(uint32_t fish_best, bool muted);
+/* The fish game's best score changed: persist it. */
+typedef void (*dash_ui_arcade_save_cb_t)(uint32_t fish_best);
+/* Control center (swipe down on the room). Speaker volume 0..100 % (50 = the extension's original
+ * loudness) and the global mute, which the arcade's speaker button shares. Called on every step
+ * while dragging or turning; commit = the change settled: persist it and play a short preview. */
+typedef void (*dash_ui_volume_cb_t)(int volume, bool muted, bool commit);
+/* Screen brightness 10..100 %: apply it live; commit = persist it. */
+typedef void (*dash_ui_brightness_cb_t)(int percent, bool commit);
+/* Focus (control center): the stored choice and sleep window changed; persist the state. */
+typedef void (*dash_ui_focus_cb_t)(const dash_focus_state_t *focus);
+/* Clock mode (control center > Focus > Clock): the chosen style changed; persist it. */
+typedef void (*dash_ui_clock_style_cb_t)(int style);
 
 /* Allocator for pixel-art image buffers; call before dash_ui_create(). The CPU only reads
  * them while blending, so the board keeps even small ones out of internal RAM. */
@@ -93,6 +105,9 @@ void dash_ui_set_calendar_cb(dash_ui_calendar_cb_t cb);
 void dash_ui_set_action_cb(dash_ui_action_cb_t cb);
 void dash_ui_set_wifi_cb(dash_ui_wifi_cb_t cb);
 void dash_ui_set_wifi_status(const dash_wifi_status_t *status);
+void dash_ui_open_spectrum(void); /* from the Wi-Fi tool */
+bool dash_ui_spectrum_active(void);
+void dash_ui_set_spectrum(const dash_spectrum_t *spectrum);
 /* Invoke on the UI task; NULL means the requested detail is unavailable. */
 void dash_ui_action_reply(uint32_t seq, const dash_action_page_t *page);
 /* A DASH_EVK_MI_DONE event -> a mailbox message in the current language (false for other events). */
@@ -133,10 +148,44 @@ dash_sign_mode_t dash_ui_get_sign(void);
  * custom: UTF-8 text for DASH_SIGN_CUSTOM (kept for later; NULL keeps the previous text). */
 void dash_ui_sign_set(dash_sign_mode_t mode, const char *custom);
 
-/* Arcade: sounds, persisted best score / mute, and the custom decision wheel. */
+/* Arcade: sounds (silent while the control center's volume is muted or 0), the persisted best
+ * score, and the custom decision wheel. */
 void dash_ui_set_sfx_cb(dash_ui_sfx_cb_t cb);
 void dash_ui_set_arcade_save_cb(dash_ui_arcade_save_cb_t cb);
-void dash_ui_arcade_restore(uint32_t fish_best, bool muted);
+void dash_ui_arcade_restore(uint32_t fish_best);
+
+/* Control center: brightness and volume levels. restore sets them without callbacks. */
+void dash_ui_set_volume_cb(dash_ui_volume_cb_t cb);
+void dash_ui_set_brightness_cb(dash_ui_brightness_cb_t cb);
+void dash_ui_levels_restore(int brightness, int volume, bool muted);
+void dash_ui_set_brightness(int percent);      /* changed elsewhere (serial): display only */
+void dash_ui_set_volume(int volume, bool muted); /* serial VOL: reported as a commit */
+int dash_ui_get_volume(bool *muted);
+/* Opens (on the room, never over a tool or an update) or closes the panel. */
+void dash_ui_cc_show(bool open);
+bool dash_ui_cc_is_open(void);
+
+/* Focus: quiet (勿扰) holds back popups, flyovers, the desk reminder and LED flashes; sleep (睡眠)
+ * also turns the screen off (a tap or the knob lights it for 30 s; the first touch only wakes
+ * it). AI agent pushes that need you or failed still get through (sleep lights the screen).
+ * Sleep starts by itself in a daily window (default 02:00-06:00); manual sleep ends there. */
+void dash_ui_set_focus_cb(dash_ui_focus_cb_t cb);
+void dash_ui_focus_restore(const dash_focus_state_t *focus); /* NULL or invalid -> defaults */
+void dash_ui_focus_choose(dash_focus_t mode);
+dash_focus_t dash_ui_get_focus(void); /* in force now; mirror it into dash_state_t.focus */
+const dash_focus_state_t *dash_ui_get_focus_state(void);
+bool dash_ui_set_sleep_window(int from_min, int to_min); /* local minutes; equal = no window */
+/* The sleep screen is up: the app turns the backlight off. */
+bool dash_ui_screen_off(void);
+/* Full-screen clock mode (Focus > Clock): tap/click exits, swipe/knob cycles styles. */
+void dash_ui_set_clock_style_cb(dash_ui_clock_style_cb_t cb);
+void dash_ui_clock_style_restore(int style); /* no callback */
+void dash_ui_clock_open(void);
+void dash_ui_clock_close(void);
+bool dash_ui_clock_is_open(void);
+void dash_ui_clock_set_style(int style);
+void dash_ui_clock_step(int delta);
+int  dash_ui_clock_get_style(void);
 /* Comma-separated UTF-8 options (2..8, each up to 23 bytes) for the wheel's custom set;
  * NULL or "" removes it. Returns the number of options kept (0 = removed/invalid). */
 int dash_ui_wheel_set_custom(const char *csv);

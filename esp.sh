@@ -5,7 +5,8 @@
 #   ./esp.sh ota [status|cancel|rollback|all]   publish an update over Wi-Fi (no USB); all = extension, then main
 #   ./esp.sh monitor               serial log; Muse alerts are decoded to Chinese
 #   ./esp.sh setup|status|scan|retry|clear     campus Wi-Fi tools (unchanged)
-#   ./esp.sh dash                  dashboard status (token, MQTT, last fetch, heap)
+#   ./esp.sh dash                  dashboard status (token, MQTT, last fetch, heap, reset reason)
+#   ./esp.sh devlog [hours] [--all]   board timeline on the hub: reboots with reasons, outages
 #   ./esp.sh token [clear]         store the hub device token (reads server/secrets/device_token)
 #   ./esp.sh bemfa [clear]         store the Bemfa UID for Muse alerts (hidden prompt)
 #   ./esp.sh lang zh|en            switch the UI language
@@ -20,15 +21,20 @@
 #   ./esp.sh lcd [inv|rgb|mx|my|tmx|tmy|txy|bl 60|mhz 20|reset]   screen status / per-module fixes
 #   ./esp.sh wifips on|off         Wi-Fi power save (default off: steadier 3V3, no backlight flicker)
 #   ./esp.sh sit [status|on|off|range 120|demo]  LD2402 seat detection and Kiki's stretch reminder
+#   ./esp.sh spectrum [on|off]    Wi-Fi channel summary; on surveys for 60 seconds
 #   ./esp.sh music "晴天" "周杰伦" | off   test Now Playing locally (real pushes: scripts/now_playing.py)
 #   ./esp.sh cover demo|off        labelled demo cover on the song shown (checks panel colours)
 #   ./esp.sh music-agent install|status|log|restart|uninstall   Mac Now Playing in the background at login
 #   ./esp.sh sign dnd|onair|brb|sleep|off | custom "文字"   full-screen status sign
 #   ./esp.sh wheel "猪脚饭,麻辣烫,拉面" | reset   the decision wheel's custom options
+#   ./esp.sh vol 0..100|mute|unmute   extension speaker volume (control center; 50 = original)
+#   ./esp.sh cc open|close         open/close the control center (swipe down on the room)
+#   ./esp.sh focus quiet|sleep|off  勿扰 / 睡眠 (screen off) / off; sleep 02:00-06:00|off = daily window
+#   ./esp.sh clock on|off|next|prev|0..6   full-screen clock mode & style (Focus > Clock)
 #   ./esp.sh mirror                live window of the REAL board (frames over USB, click = touch)
 #   ./esp.sh sim [fixture] [--tool pomodoro|calendar|sit|health|arcade|sign|music|wifi]   simulator window
 #   ./esp.sh shots                 render all simulator screenshots into shots/
-#   ./esp.sh ext build|flash|setup|ap|status|pair|campus|hotspot|resume|tone|song|sfx 1..5
+#   ./esp.sh ext build|flash|setup|ap|status|pair|campus|hotspot|resume|tone|song|sfx 1..7
 #   ./esp.sh ext ota [status|cancel]   extension update over Wi-Fi, relayed by the main board
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -62,7 +68,7 @@ case "$action" in
   token)
     if [ "${1:-}" = clear ]; then campus token clear
     else campus token --value-file "${1:-server/secrets/device_token}"; fi ;;
-  setup|status|scan|retry|clear|dash|bemfa|lang|demo|muse|led|wifips|monitor) campus "$action" "$@" ;;
+  setup|status|scan|retry|clear|dash|bemfa|lang|demo|muse|led|wifips|spectrum|monitor) campus "$action" "$@" ;;
   cat) campus cat "$*" ;;
   agent) campus agent "$*" ;;
   mi) campus mi "$*" ;;
@@ -74,7 +80,13 @@ case "$action" in
   music-agent) scripts/now_playing_agent.sh "${1:-status}" ;;
   sign) campus sign "$*" ;;
   wheel) campus wheel "$*" ;;
+  vol) campus vol "${1:-}" ;;
+  cc) campus cc "${1:-open}" ;;
+  focus) campus focus "${1:-}" ;;
+  sleep) campus sleep "${1:-}" ;;
+  clock) campus clock "${1:-on}" ;;
   muse-send) python3 scripts/muse_send.py "$@" ;;
+  devlog) python3 scripts/devlog.py "$@" ;;
   mirror) idf_env; python -B scripts/mirror.py "$@" ;;
   sim) sim_build >/dev/null; ./build-sim/dash_sim fixtures/1_ok.json "$@" ;;
   shots) sim_build >/dev/null; ./scripts/shots.sh ;;

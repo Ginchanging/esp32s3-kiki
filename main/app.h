@@ -5,9 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "campus_net.h"
 #include "dash_model.h"
 #include "dash_actions.h"
 #include "dash_sit.h"
+#include "dash_spectrum.h"
 #include "dash_wifi.h"
 #include "esp_err.h"
 
@@ -117,6 +119,12 @@ esp_err_t app_nvs_set_u32(const char *ns, const char *key, uint32_t value);
 esp_err_t app_nvs_get_blob(const char *ns, const char *key, void *out, size_t *len);
 esp_err_t app_nvs_set_blob(const char *ns, const char *key, const void *data, size_t len);
 
+/* --- boot history (app_boot.c): reset reason + NVS dash/boot_stats counters --- */
+const char *app_boot_reason(void);         /* this boot's reset reason, e.g. "brownout" */
+bool app_boot_count(void);                 /* counts this boot once NVS is ready; true when done */
+void app_boot_header(char *out, size_t n); /* X-Dash-Boot value for the status poll */
+void app_boot_print_status(const char *prefix);
+
 /* --- modules --- */
 bool app_cmd_handle(char *line); /* extra "@sysu" serial commands */
 void ui_task(void *arg);
@@ -140,6 +148,7 @@ bool app_image_head_ok(const uint8_t head[APP_IMAGE_HEAD], const char *project, 
                        const char *elf_hex);
 /* Extension firmware: version checks and updates relayed over the hotspot (app_ext_ota.c). */
 void app_ext_ota_init(void);
+bool app_ext_ota_active(void);
 void app_ext_ota_poll(const char *token, char *scratch, int capacity); /* fetch task */
 void app_ext_ota_fill_status(dash_wifi_status_t *out);
 void app_ext_ota_print_status(const char *prefix);
@@ -147,8 +156,7 @@ void muse_task(void *arg);
 void led_task(void *arg);
 void knob_task(void *arg);
 void sensor_task(void *arg);
-bool app_local_sensors_enabled(void);
-void app_sensor_source_reset(bool remote);
+void app_sensor_remote_reset(void);
 void app_sensor_remote_sample(uint64_t at, float temp, float humidity);
 void app_sensor_remote_poll(uint64_t now);
 void app_sensor_print_status(const char *prefix);
@@ -162,6 +170,13 @@ void app_sit_get_status(dash_sit_status_t *status);
 void app_sit_print_status(const char *prefix);
 void app_sit_request_demo(void);
 bool app_sit_take_reminder(bool *demo);
+/* 2.4 GHz survey: campus writes complete rows, the UI keeps a lease while open. */
+bool app_spectrum_scan_allowed(void);
+void app_spectrum_on_survey(const campus_survey_t *survey);
+void app_spectrum_view(bool open, bool awake);
+void app_spectrum_force(bool enabled);
+void app_spectrum_get(dash_spectrum_t *out);
+void app_spectrum_print_status(const char *prefix);
 void app_ext_set_gateway(uint32_t address);
 void app_ext_init(void);
 bool app_ext_pause_upstream(void);
@@ -170,11 +185,14 @@ bool app_wifi_request(bool direct);
 void app_wifi_get_status(dash_wifi_status_t *out);
 void app_ext_task(void *arg);
 bool app_ext_command(const char *line);
-/* Arcade sound on the extension's speaker: never blocks, the extension task sends it. */
+/* The extension task sends UI sounds without blocking the caller. */
 void app_ext_play_sfx(int sfx);
+/* Speaker volume 0..100 % for the extension (control center; 50 = its original loudness). Never
+ * blocks; the extension task sends it, repeats it, and resends it to a restarted extension. */
+void app_ext_set_volume(int pct);
 
 /* Hub endpoint; the certificate is pinned (main/certs/hub.pem). */
-#define DASH_HUB_BASE "https://8.138.138.222:8443"
+#define DASH_HUB_BASE "https://8.138.182.186:8443"
 #define DASH_HUB_STATUS_URL DASH_HUB_BASE "/api/device/status"
 #define DASH_HUB_FLIGHTS_URL DASH_HUB_BASE "/api/device/flights"
 #define DASH_HUB_MI_URL DASH_HUB_BASE "/api/device/mi" /* Mi Home control (POST) */
@@ -231,6 +249,13 @@ bool app_lcd_draw(int x1, int y1, int x2, int y2, uint16_t *px); /* byte-swaps p
 void app_lcd_wait(void);                                         /* until the queued DMA is done */
 bool app_lcd_touch(int *x, int *y);                              /* true while a finger is down */
 void app_lcd_backlight_on(void);                                 /* after the first frame */
+/* Control center brightness: applied at once (UI task), persisted by the caller in dash/lcd_bl. */
+void app_lcd_set_backlight(int pct);
+int app_lcd_get_backlight(void);
+/* Sleep (control center): backlight off without forgetting the brightness. UI task. */
+void app_lcd_set_blank(bool blank);
+/* Focus for the DASH status line: mode in force (dash_focus_t), the sleep window, screen off. */
+void app_focus_status(int *mode, int *from_min, int *to_min, bool *screen_off);
 void app_lcd_request_reload(void);                               /* settings changed (LCD command) */
 bool app_lcd_poll(void);                                         /* applies a reload; true = redraw */
 void app_lcd_print_status(const char *prefix);

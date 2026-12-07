@@ -27,6 +27,7 @@ fetch() { # name
 }
 fetch NotoSansSC-Regular.otf
 fetch NotoSansSC-Medium.otf
+fetch NotoSansSC-Bold.otf
 
 python3 -I - "$ROOT" "$FONTS" <<'PY'
 import pathlib, sys
@@ -76,4 +77,16 @@ $CONV --size 48 --bpp 4 --format lvgl --font "$FONTS/NotoSansSC-Medium.otf" \
   --symbols "0123456789:-" \
   --lv-font-name dash_font_clock --lv-include lvgl.h \
   -o "$OUT/dash_font_clock.c"
+$CONV --size 120 --bpp 4 --format lvgl --font "$FONTS/NotoSansSC-Medium.otf" \
+  --symbols "0123456789:-" \
+  --lv-font-name dash_font_num120 --lv-include lvgl.h \
+  -o "$OUT/dash_font_num120.c"
+$CONV --size 36 --bpp 4 --format lvgl --font "$FONTS/NotoSansSC-Bold.otf" \
+  --symbols "0123456789" \
+  --lv-font-name dash_font_num36 --lv-include lvgl.h \
+  -o "$OUT/dash_font_num36.c"
+$CONV --size 160 --bpp 4 --format lvgl --font "$FONTS/NotoSansSC-Bold.otf" \
+  --symbols "0123456789" \
+  --lv-font-name dash_font_num160 --lv-include lvgl.h \
+  -o "$OUT/dash_font_num160.c"
 ls -l "$OUT"

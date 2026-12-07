@@ -36,6 +36,10 @@ int dash_pix_text_width(const char *s, int scale);
  * (0 = transparent). outline != 0 rings the shape in that ARGB colour (one cell wide). */
 void dash_pix_chars(dash_pix_t *p, const char *rows, int stride, int w, int h, int x, int y, int scale,
                     const uint32_t palette[128], uint32_t outline);
+/* Anti-aliased UTF-8 text using any LVGL font, alpha-blended onto p. */
+int dash_pix_font_width(const lv_font_t *font, const char *utf8);
+void dash_pix_font_text(dash_pix_t *p, const lv_font_t *font, const char *utf8,
+                        int x, int y, uint32_t rgb, uint8_t opa);
 
 static inline uint32_t dash_argb(uint32_t rgb)
 {

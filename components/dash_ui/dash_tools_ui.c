@@ -5,6 +5,7 @@
 
 #include "dash_i18n.h"
 #include "dash_pix.h"
+#include "dash_spectrum_ui.h"
 #include "dash_theme.h"
 
 LV_FONT_DECLARE(dash_font_zh12)
@@ -284,13 +285,25 @@ static lv_obj_t *wifi_button(lv_obj_t *parent, int x, int y, int w, uint32_t ink
     return b;
 }
 
+static void spectrum_clicked(lv_event_t *event)
+{
+    (void)event;
+    dash_ui_open_spectrum();
+}
+
 void dash_wifi_ui_create(lv_obj_t *parent)
 {
     bool zh = dash_i18n_get() == DASH_LANG_ZH;
     const lv_font_t *small = zh ? &dash_font_zh12 : &lv_font_montserrat_12;
     const lv_font_t *body = zh ? &dash_font_zh16 : &lv_font_montserrat_14;
-    caption(parent, DASH_TOOL_TITLE_X, 3, 180, &lv_font_montserrat_20,
+    caption(parent, DASH_TOOL_TITLE_X, 3, 95, &lv_font_montserrat_20,
             T_TEXT, LV_TEXT_ALIGN_LEFT, dash_tr(S_TOOL_WIFI));
+    lv_obj_t *spectrum = wifi_button(parent, 146, 1, 84, T_GOOD);
+    lv_obj_set_height(spectrum, 30);
+    lv_obj_set_ext_click_area(spectrum, 6);
+    caption(spectrum, 1, (28 - lv_font_get_line_height(small)) / 2, 80, small,
+            T_GOOD, LV_TEXT_ALIGN_CENTER, dash_tr(S_SPEC_ENTRY));
+    lv_obj_add_event_cb(spectrum, spectrum_clicked, LV_EVENT_CLICKED, NULL);
 
     block(parent, 12, 40, 220, 58, T_SHADOW, T_RADIUS);
     lv_obj_t *route = block(parent, 10, 38, 220, 58, T_CARD, T_RADIUS);
@@ -480,7 +493,15 @@ void dash_wifi_ui_update(const dash_wifi_status_t *status)
 
 void dash_wifi_ui_destroy(void)
 {
+    dash_spectrum_ui_destroy();
     memset(&wifi_pane, 0, sizeof(wifi_pane));
+}
+
+void dash_wifi_ui_open_spectrum(const dash_spectrum_t *spectrum)
+{
+    if (!wifi_pane.confirm || !lv_obj_is_hidden(wifi_pane.confirm)) return;
+    dash_spectrum_ui_open(lv_obj_get_parent(wifi_pane.confirm));
+    dash_spectrum_ui_update(spectrum);
 }
 
 static void progress_rect(lv_layer_t *layer, int x, int y, int w, uint32_t color)

@@ -3,11 +3,13 @@
 #   sheet_pages_zh / _en   the 7 outer pages
 #   sheet_tools           the tools in both languages
 #   sheet_fun             status signs, Now Playing (covers, full screen) and the knob arcade
+#   sheet_cc              the control center (swipe down on the room): levels, mute, Now Playing, Focus
+#   sheet_clock           full-screen clock mode: 7 styles in zh and en
 #   sheet_routine          Kiki through the day (every activity)
 #   sheet_reactions        CI pass / fail / start, server down / up, Muse, touch, morning
 #   sheet_moods            worried / nervous / confused, night, offline, boot
 #   sheet_details          failures, Mi Home notices, Kiki's diary, knob toasts
-#   sheet_sit              LD2402 stretch reminder in the room and on another page
+#   sheet_sit              LD2402 stretch reminder closing its iris and holding its final frame
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SIM="$ROOT/build-sim/dash_sim"
@@ -39,7 +41,9 @@ for lang in zh en; do
   shot "tool_music_$lang" --fixture "$FX/1_ok.json" --tool music --lang "$lang" \
     --music '{"v":1,"p":1,"t":"晴天","a":"周杰伦","s":"mac","d":269,"e":42}'
   shot "tool_wifi_$lang" --fixture "$FX/1_ok.json" --tool wifi --lang "$lang"
+  shot "tool_spectrum_$lang" --fixture "$FX/1_ok.json" --tool wifi --spectrum --lang "$lang"
 done
+shot "tool_spectrum_cursor" --fixture "$FX/1_ok.json" --tool wifi --spectrum --knob 'turn:1;turn:-1'
 for sign in dnd onair brb sleep; do
   shot "fun_sign_$sign" --fixture "$FX/1_ok.json" --sign "$sign"
 done
@@ -64,6 +68,21 @@ shot "fun_fish_play_en" --fixture "$FX/1_ok.json" --tool arcade --lang en --knob
 shot "fun_wheel" --fixture "$FX/1_ok.json" --tool arcade --knob 'turn:1;wait:400;click;wait:500'
 shot "fun_wheel_spin" --fixture "$FX/1_ok.json" --tool arcade --knob 'turn:1;wait:400;click;wait:500;turn:8;wait:600'
 shot "fun_wheel_done_en" --fixture "$FX/1_ok.json" --tool arcade --lang en --knob 'turn:1;wait:400;click;wait:500;turn:8;wait:6000'
+shot "cc_1_zh" --fixture "$FX/1_ok.json" --cc --volume 60 --brightness 80
+shot "cc_2_en" --fixture "$FX/1_ok.json" --cc --lang en --volume 20 --brightness 30
+shot "cc_3_muted" --fixture "$FX/1_ok.json" --cc --muted
+shot "cc_4_no_speaker" --fixture "$FX/1_ok.json" --cc --no-speaker --volume 100 --brightness 10
+shot "cc_5_knob" --fixture "$FX/1_ok.json" --cc --knob 'turn:3;wait:100'
+shot "cc_6_music" --fixture "$FX/1_ok.json" --cc --music "晴天 - 周杰伦"
+shot "cc_7_focus_list" --fixture "$FX/1_ok.json" --swipe '120,60,120,250;tap:70,290,1'
+shot "cc_8_quiet" --fixture "$FX/1_ok.json" --focus quiet --cc
+shot "cc_9_focus_list_en" --fixture "$FX/1_ok.json" --lang en --focus quiet --sleep-window 02:00-06:00 \
+  --swipe '120,60,120,250;tap:70,290,1'
+for lang in zh en; do
+  for s in 0 1 2 3 4 5 6; do
+    shot "clock_${s}_${lang}" --fixture "$FX/8_muse_sensor.json" --clock "$s" --lang "$lang" --now 1796042006
+  done
+done
 acts=(sleep exercise breakfast class lunch nap code dinner free wash sunbathe)
 for i in "${!acts[@]}"; do
   shot "act_${i}_${acts[$i]}" --fixture "$FX/1_ok.json" --act "$i" --ms 300
@@ -98,8 +117,8 @@ shot "det_knob_mail" --fixture "$FX/8_muse_sensor.json" --page 4 --knob turn:5
 shot "det_knob_flight" --fixture "$FX/10_flights_multi.json" --page 6 --knob turn:1
 shot "det_knob_health" --fixture "$FX/20_health.json" --tool health --knob turn:1
 for lang in zh en; do
-  shot "sit_home_$lang" --fixture "$FX/1_ok.json" --lang "$lang" --sit-demo --ms 850
-  shot "sit_card_$lang" --fixture "$FX/1_ok.json" --page 3 --lang "$lang" --sit-demo --ms 850
+  shot "sit_intro_$lang" --fixture "$FX/1_ok.json" --lang "$lang" --sit-demo --ms 200
+  shot "sit_final_$lang" --fixture "$FX/1_ok.json" --clock 2 --lang "$lang" --sit-demo --ms 1200
 done
 shot "flight_day" --fixture "$FX/9_flight.json" --flyover --ms 2400
 shot "flight_night" --fixture "$FX/9_flight.json" --flyover --night --ms 2400
@@ -152,6 +171,8 @@ sheet("moods", "mood_", 3)
 sheet("details", "det_", 3)
 sheet("sit", "sit_", 2)
 sheet("fun", "fun_", 5)
+sheet("cc", "cc_", 5)
+sheet("clock", "clock_", 7)
 sheet("flights", "flight_", 4)
 sheet("calendar", "calendar_", 3)
 sheet("holidays", "holiday_", 4)

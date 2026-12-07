@@ -49,7 +49,8 @@ APPLESCRIPT_POLL_S = 6.0  # every AppleScript question is answered on the player
 MIN_GAP_S = 3.0  # Bemfa is a shared free service: never push faster than this
 
 ROOT = Path(__file__).resolve().parent.parent
-HUB = "https://8.138.138.222:8443"  # DASH_HUB_BASE in main/app.h
+HUB_IP = "8.138.182.186"
+HUB = f"https://{HUB_IP}:8443"      # DASH_HUB_BASE in main/app.h
 HUB_CN = "esp-dash.local"           # the name in the pinned self-signed certificate
 HUB_CA = ROOT / "server" / "certs" / "hub.pem"
 TOKEN_FILE = ROOT / "server" / "secrets" / "music_token"
@@ -275,11 +276,14 @@ def upload(hub, token, px, ca=HUB_CA):
     parts = urllib.parse.urlsplit(hub)
     host, port = parts.hostname, parts.port or 443
     ctx = ssl.create_default_context(cafile=str(ca))
+    # The public IP is in the pinned certificate and can be verified without sending DNS SNI.
+    # Keep using the certificate's DNS name for --hub overrides such as a local tunnel.
+    server_name = HUB_IP if host == HUB_IP else HUB_CN
 
     class Conn(http.client.HTTPSConnection):
         def connect(self):
             sock = socket.create_connection((host, port), timeout=10)
-            self.sock = ctx.wrap_socket(sock, server_hostname=HUB_CN)  # verify the pinned name
+            self.sock = ctx.wrap_socket(sock, server_hostname=server_name)
 
     conn = Conn(host, port, timeout=10)
     try:

@@ -27,6 +27,19 @@ typedef struct {
     bool clock_valid; /* system time looks like a real date */
 } campus_net_status_t;
 
+#define CAMPUS_SURVEY_MAX_APS 32
+typedef struct {
+    uint8_t primary;
+    int8_t second; /* +1 above, -1 below, 0 for 20 MHz */
+    int8_t rssi;
+} campus_survey_ap_t;
+
+typedef struct {
+    uint8_t channel, home, count;
+    bool in_progress, ok; /* start notification, then the result (ok can be false) */
+    campus_survey_ap_t ap[CAMPUS_SURVEY_MAX_APS];
+} campus_survey_t;
+
 typedef struct {
     /* Called from the campus task and the Wi-Fi event task. Keep it short. */
     void (*on_status)(const campus_net_status_t *status);
@@ -40,6 +53,9 @@ typedef struct {
     /* Dashboard only. Runs on the campus task while still connected to the hotspot. */
     bool (*pause_hotspot_upstream)(void);
     bool (*route_switch_allowed)(void);
+    /* Main board only. Both hooks run on the campus task. Channel 0 means paused. */
+    void (*on_survey)(const campus_survey_t *survey);
+    bool (*survey_allowed)(void);
 } campus_net_hooks_t;
 
 typedef enum {
@@ -95,6 +111,9 @@ bool campus_net_copy_hotspot_password(char out[64]);
 bool campus_net_request_route(bool direct);
 bool campus_net_route_pending(void);
 campus_route_status_t campus_net_route_status(void);
+/* Renew the passive survey lease from any task. Zero cancels it. */
+void campus_net_survey_keepalive(uint32_t ms);
+bool campus_net_survey_requested(void);
 /* Only from pause_hotspot_upstream, if changing the extension's STA mode dropped the AP link. */
 bool campus_net_rejoin_hotspot(void);
 /* Dashboard only. The extension stopped answering although the link looks up
