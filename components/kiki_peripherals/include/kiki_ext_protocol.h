@@ -10,12 +10,12 @@
 #define KIKI_EXT_POLL 1
 #define KIKI_EXT_TONE 2
 #define KIKI_EXT_SONG 3 /* older extensions ignore it; the main board times out */
-/* One-way arcade sound: command = KIKI_EXT_SFX + dash_sfx_t (1..5 -> 16..20). It is NEVER
+/* One-way sound: command = KIKI_EXT_SFX + dash_sfx_t (1..7 -> 16..22). It is NEVER
  * answered: the main board sends it on its poll socket, where a reply would be read as a
  * wrong poll answer. Older extensions drop unknown commands, so it is always safe to send. */
 #define KIKI_EXT_SFX 15
 #define KIKI_EXT_SFX_FIRST 16
-#define KIKI_EXT_SFX_LAST 20
+#define KIKI_EXT_SFX_LAST 22
 /* One-way speaker volume, answered never (the rule above): command = KIKI_EXT_VOLUME + level,
  * level = percent / KIKI_EXT_VOLUME_STEP (0..20 -> 32..52). Level 10 (50 %) is the original
  * loudness and an extension's setting after boot; the main board repeats its own every few

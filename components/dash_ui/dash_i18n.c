@@ -1,6 +1,8 @@
 #include "dash_i18n.h"
 #include <string.h>
 
+#include "lvgl.h"
+
 static dash_lang_t current = DASH_LANG_ZH;
 
 /* { English, 简体中文 } */
@@ -232,8 +234,10 @@ static const char *const table[S_COUNT][2] = {
     [S_POMO_DURATION_FMT] = {"Focus: %d min", "专注时长：%d 分钟"},
     [S_POMO_NEXT_FMT] = {"Next focus: %d min", "下一轮专注：%d 分钟"},
     [S_REACT_PET] = {"Purr... belly rubs~", "呼噜呼噜，摸肚肚～"},
-    [S_SIT_TEXT] = {"An hour at the desk.\nTime to stretch!", "坐满一小时了，\n起来伸伸懒腰吧！"},
+    [S_SIT_TEXT] = {"Kiki had a stretch.\nYou've sat for an hour.\nHow about a stretch?",
+                    "Kiki 伸了个懒腰。\n坐了一小时的你，\n也来一个吧。"},
     [S_SIT_DEMO] = {"Demo", "演示"},
+    [S_SIT_HINT] = {"Tap anywhere to continue", "轻点屏幕继续"},
     [S_TOOLS_TITLE] = {"TOOLS", "工具箱"},
     [S_TOOL_CALENDAR] = {"Calendar", "日历"},
     [S_TOOL_SIT] = {"Desk time", "久坐"},
@@ -323,6 +327,17 @@ static const char *const table[S_COUNT][2] = {
     [S_WIFI_EXT_DONE] = {"Extension updated", "副板已更新"},
     [S_WIFI_EXT_FAILED] = {"Extension update failed", "副板升级失败"},
     [S_WIFI_EXT_ROLLED] = {"Extension update rolled back", "副板升级失败，已回滚"},
+    [S_SPEC_TITLE] = {"Spectrum", "频谱"},
+    [S_SPEC_ENTRY] = {"Spectrum " LV_SYMBOL_RIGHT, "频谱 " LV_SYMBOL_RIGHT},
+    [S_SPEC_SCAN_FMT] = {"Scan CH%u", "扫描 CH%u"},
+    [S_SPEC_PAUSED] = {"Scan paused", "扫描暂停"},
+    [S_SPEC_WAIT] = {"Scanning...", "正在扫描…"},
+    [S_SPEC_SUMMARY_FMT] = {"Busiest CH%u / %u APs", "最挤 CH%u · 共 %u 个 AP"},
+    [S_SPEC_QUIET_FMT] = {"   Quiet CH%u", "　空闲 CH%u"},
+    [S_SPEC_CHANNEL_FMT] = {"CH%u / %u APs / Peak %s%d dBm", "CH%u · %u 个 AP · 峰值 %s%d dBm"},
+    [S_SPEC_EMPTY_CHANNEL_FMT] = {"CH%u / No APs", "CH%u · 无 AP"},
+    [S_SPEC_EMPTY] = {"No APs detected", "未发现 AP"},
+    [S_SPEC_UNAVAILABLE] = {"Chart unavailable", "频谱暂不可用"},
     [S_SRC_EXT] = {"Extension", "副板"},
     [S_HOTSPOT_POPUP] = {"Extension hotspot", "副板热点"},
     [S_HOTSPOT_NEW_FMT] = {"New device on the hotspot: %s (%u/%u)", "新设备连上副板热点：%s（现在 %u/%u 台）"},
@@ -445,6 +460,25 @@ static const char *const table[S_COUNT][2] = {
     [S_CC_SLEEP_SUB_MANUAL] = {"Screen off till switched off", "关屏，直到手动关闭"},
     [S_CC_SIGN] = {"Status sign", "状态牌"},
     [S_CC_SIGN_SUB] = {"Full-screen sign", "专注、开会、暂离、休息"},
+    [S_CC_CLOCK] = {"Clock", "时钟"},
+    [S_CC_CLOCK_SUB] = {"7 styles, swipe faces", "全屏时钟，左右滑换样式"},
+    [S_CLOCK_PIXEL] = {"Pixel", "像素"},
+    [S_CLOCK_FLIP] = {"Flip", "翻页"},
+    [S_CLOCK_RECT] = {"Rect", "方盘"},
+    [S_CLOCK_BIG] = {"Big", "大字"},
+    [S_CLOCK_POSTER] = {"Poster", "月历"},
+    [S_CLOCK_VFD] = {"VFD", "数码管"},
+    [S_CLOCK_WORD] = {"Word", "文字"},
+    [S_CLOCK_NO_TIME] = {"Waiting for network time", "等待网络对时"},
+    [S_CLOCK_DATE_ZH_FMT] = {"%d/%d", "%d月%d日"},
+    [S_CLOCK_YM_ZH_FMT] = {"%d/%02d", "%d年%d月"},
+    [S_CLOCK_WD1_SUN] = {"S", "日"},
+    [S_CLOCK_WD1_MON] = {"M", "一"},
+    [S_CLOCK_WD1_TUE] = {"T", "二"},
+    [S_CLOCK_WD1_WED] = {"W", "三"},
+    [S_CLOCK_WD1_THU] = {"T", "四"},
+    [S_CLOCK_WD1_FRI] = {"F", "五"},
+    [S_CLOCK_WD1_SAT] = {"S", "六"},
     [S_CC_MUSIC_IDLE] = {"No music", "没有在放歌"},
 };
 

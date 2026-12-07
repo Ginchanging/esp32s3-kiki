@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy the dashboard backend. Uses the SSH host aliases from ~/.ssh/config:
-#   esp-hub (8.138.138.222, root) · gcp-isbf (34.68.253.253, ginm + sudo) · aliyun-codex (8.155.132.213, root)
+#   esp-hub (8.138.182.186, root) · gcp-isbf (34.68.253.253, ginm + sudo) · aliyun-codex (8.155.132.213, root)
 # Backend targets manage /opt/esp-dash, /etc/esp-dash and their systemd unit.
 # ha-proxy additionally installs Caddy's signed stable package and its domain import.
 #   ./deploy.sh hub | gcp | codex | all | ha   (ha = Home Assistant for Mi Home, hub only)

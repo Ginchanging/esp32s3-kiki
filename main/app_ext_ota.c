@@ -114,6 +114,15 @@ bool app_ext_ota_waiting(void)
     return waiting;
 }
 
+bool app_ext_ota_active(void)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    load_job();
+    bool running = active(job.phase);
+    xSemaphoreGive(lock);
+    return running;
+}
+
 void app_ext_ota_note_info(const kiki_ext_info_t *info, bool sensor_ok)
 {
     xSemaphoreTake(lock, portMAX_DELAY);

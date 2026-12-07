@@ -20,6 +20,7 @@ static lv_point_t touch_point;
 static bool touch_down;
 static dash_action_query_t action_query;
 static uint32_t action_seq;
+static unsigned sound_count[DASH_SFX_COUNT];
 static uint32_t clock_ms(void) { return ticks; }
 static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 { (void)a; (void)px; lv_display_flush_ready(d); }
@@ -254,6 +255,83 @@ static void gesture(int dir, unsigned gap)
         dash_ui_knob(DASH_KNOB_TURN, i % 2 ? -dir : dir);
         if (i != 3) run(gap);
     }
+}
+
+static void record_sound(dash_sfx_t id)
+{
+    assert(id > DASH_SFX_NONE && id < DASH_SFX_COUNT);
+    ++sound_count[id];
+}
+
+static void complete_pomodoro(int64_t now, unsigned chimes)
+{
+    uint8_t percent;
+    assert(phase(&percent) == DASH_POMO_IDLE);
+    dash_ui_pomo_toggle();
+    ticks += 15 * 60000;
+    dash_ui_update(&state, now);
+    assert(phase(&percent) == DASH_POMO_BREAK && sound_count[DASH_SFX_POMO_DONE] == chimes);
+    dash_ui_update(&state, now);
+    ticks += 5 * 60000;
+    dash_ui_update(&state, now + 300);
+    assert(phase(&percent) == DASH_POMO_IDLE && sound_count[DASH_SFX_POMO_DONE] == chimes);
+}
+
+static void test_speaker(lv_display_t *display)
+{
+    dash_ui_set_lang(DASH_LANG_EN);
+    dash_ui_open_tool(DASH_TOOL_POMODORO);
+    lv_obj_t *reset = find_label(lv_screen_active(), "Reset");
+    assert(reset);
+    lv_obj_send_event(lv_obj_get_parent(reset), LV_EVENT_CLICKED, NULL);
+    dash_ui_pomo_duration_restore(15);
+    dash_ui_levels_restore(100, 50, false);
+    dash_ui_focus_restore(NULL);
+    dash_ui_debug_night(0);
+    dash_ui_set_sfx_cb(record_sound);
+
+    dash_ui_set_page(DASH_PAGE_ROOM, false);
+    dash_ui_focus_choose(DASH_FOCUS_QUIET);
+    run(2500);
+    lv_indev_t *finger = lv_indev_create();
+    lv_indev_set_type(finger, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_display(finger, display);
+    lv_indev_set_read_cb(finger, touch_read);
+    dash_ui_attach_indev(finger);
+    tap(165, 118);
+    assert(dash_cat_reacting() == DASH_CAT_REACT_TOUCH && sound_count[DASH_SFX_PET] == 1);
+    tap(165, 118);
+    assert(sound_count[DASH_SFX_PET] == 1); /* one sound across repeated taps during the reaction */
+    lv_indev_delete(finger);
+    run(1800);
+    click();
+    assert(sound_count[DASH_SFX_PET] == 2);
+    run(1800);
+    assert(dash_cat_reacting() == DASH_CAT_REACT_NONE);
+    gesture(1, 100);
+    assert(dash_cat_reacting() == DASH_CAT_REACT_PET && sound_count[DASH_SFX_PET] == 3);
+    gesture(-1, 100);
+    assert(sound_count[DASH_SFX_PET] == 3);
+
+    dash_ui_set_page(DASH_PAGE_SERVERS, false);
+    complete_pomodoro(utc, 0); /* quiet suppresses the automatic chime */
+    dash_ui_focus_choose(DASH_FOCUS_OFF);
+    dash_ui_set_lang(DASH_LANG_ZH);
+    complete_pomodoro(utc, 1);
+    dash_ui_levels_restore(100, 50, true);
+    complete_pomodoro(utc, 1);
+    dash_ui_levels_restore(100, 0, false);
+    complete_pomodoro(utc, 1);
+    dash_ui_levels_restore(100, 50, false);
+    dash_ui_debug_night(1);
+    complete_pomodoro(utc, 1);
+    dash_ui_debug_night(0);
+    dash_ui_focus_choose(DASH_FOCUS_SLEEP);
+    complete_pomodoro(utc, 1);
+    dash_ui_focus_restore(NULL);
+    dash_ui_update(&state, utc + 7199);
+    complete_pomodoro(utc + 7200, 1); /* a sleep window beginning on the very update that ends focus */
+    dash_ui_set_sfx_cb(NULL);
 }
 
 int main(void)
@@ -507,6 +585,7 @@ int main(void)
         dash_ui_knob_at(DASH_KNOB_CLICK, 0, ticks - (2 - i) * 250);
     assert(dash_ui_get_page() == DASH_PAGE_ROOM); /* A backlogged queue still uses release times. */
 
+    test_speaker(d);
     puts("knob button, context, timing, pomo accounting, lamp, scroll, selection and priority passed");
     return 0;
 }

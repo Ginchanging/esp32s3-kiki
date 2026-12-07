@@ -63,6 +63,10 @@ int app_hub_json(const char *url, const char *token, const char *post, char *out
         esp_http_client_set_header(c, "X-Dash-Heap-Min", metric);
         snprintf(metric, sizeof(metric), "%lld", (long long)(esp_timer_get_time()/1000000));
         esp_http_client_set_header(c, "X-Dash-Uptime", metric);
+        /* Reset reason + boot counters: the hub keeps them as a timeline (./esp.sh devlog). */
+        char boot[128];
+        app_boot_header(boot, sizeof(boot));
+        esp_http_client_set_header(c, "X-Dash-Boot", boot);
     }
     int post_len = post ? (int)strlen(post) : 0;
     if (post) {
@@ -222,6 +226,7 @@ void fetch_task(void *arg)
     int64_t next_status = 0, next_flight = 0, next_calendar = 0;
     int64_t next_body_retry = 0;
     for (;;) {
+        app_boot_count(); /* offline too: a board that brownout-loops never reaches the hub */
         if (!campus_net_wait_online(500)) {
             fetch_action_detail(NULL);
             continue;

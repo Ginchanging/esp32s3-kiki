@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Firmware for an ESP32-S3 N16R8 desk dashboard on the SYSU campus Wi-Fi (WPA2-Enterprise PEAP), starring **Kiki**, an original pixel cat. The seven outer LVGL pages are Kiki's room, GitHub Actions, servers, Tools, mailbox, Mi Home (米家), and overhead flights. Tools is a non-scrolling 2x4 grid: pomodoro, iCloud agenda, LD2402 desk time, Apple Health, arcade, status sign, music (Now Playing) and Wi-Fi. A swipe down on the room opens an iPhone-style control center (Now Playing, screen brightness, extension speaker volume, global mute, Focus: quiet / sleep / status sign). The UI is bilingual (zh/en).
+Firmware for an ESP32-S3 N16R8 desk dashboard on the SYSU campus Wi-Fi (WPA2-Enterprise PEAP), starring **Kiki**, an original pixel cat. The seven outer LVGL pages are Kiki's room, GitHub Actions, servers, Tools, mailbox, Mi Home (米家), and overhead flights. Tools is a non-scrolling 2x4 grid: pomodoro, iCloud agenda, LD2402 desk time, Apple Health, arcade, status sign, music (Now Playing) and Wi-Fi. The Wi-Fi tool has a Spectrum subview. A swipe down on the room opens an iPhone-style control center (Now Playing, screen brightness, extension speaker volume, global mute, Focus: quiet / sleep / status sign). The UI is bilingual (zh/en).
 
 The 2.8" ILI9341V + FT6336G screen is wired and driven by `main/app_lcd.c`:
 - `./esp.sh mirror` still streams the same frames to a Mac window; clicks there become touches alongside the real touch panel.
@@ -22,7 +22,8 @@ Everything goes through `./esp.sh`. ESP-IDF v6.1 must be at `~/esp/esp-idf-v6.1`
 ./esp.sh build                  # firmware (idf.py build); check size with: idf.py size (two 6 MiB OTA slots)
 ./esp.sh flash                  # ALWAYS this, never `idf.py flash` (see invariants)
 ./esp.sh ota [status|cancel|rollback]  # build/publish via esp-hub SSH; device pulls over pinned HTTPS
-./esp.sh status | dash          # campus Wi-Fi status / dashboard status (heap, MQTT, last fetch)
+./esp.sh status | dash          # campus Wi-Fi status / dashboard status (heap, MQTT, last fetch, reset reason)
+./esp.sh devlog [hours] [--all] # hub-side board timeline: boots with reset reasons, outages (device_log.jsonl)
 ./esp.sh monitor                # serial log; decodes @sysu muse/agent lines
 ./esp.sh mirror [--shot f.ppm --wait 4 --cmd "CAT react 1"]   # real-board frames (window or one-shot capture)
 ./esp.sh cat act 4|react 1|look fish|night on|time 3|pomo|auto  # force Kiki's state on the board
@@ -30,24 +31,27 @@ Everything goes through `./esp.sh`. ESP-IDF v6.1 must be at `~/esp/esp-idf-v6.1`
 ./esp.sh lang zh|en · demo gh_failed|off · muse "文字" · led 48|38|off · mi lamp on|off|bri 60
 ./esp.sh knob cw|ccw [n]|hold cw [n]|press|long|rev   # EC11 knob stand-in (same queue as the real knob)
 ./esp.sh lcd [inv|rgb|mx|my|tmx|tmy|txy|bl N|mhz N|reset]   # screen status / per-module fixes (NVS dash/lcd_*)
-./esp.sh wifips on|off          # Wi-Fi modem-sleep; default off because its current pulses flicker the 3V3 backlight
+./esp.sh wifips on|off          # Wi-Fi modem-sleep; default off because its current pulses flickered the backlight when the screen ran on 3V3
+./esp.sh spectrum [on|off]      # latest passive survey; on surveys for 60 s
 ./esp.sh sit [status|on|off|range 120|demo]   # LD2402 desk presence and Kiki's stretch reminder
 ./esp.sh cat diary [week]       # write Kiki's diary / weekly report now
-./esp.sh sign dnd|onair|brb|sleep|off|custom "文字" · wheel "a,b,c"|reset · music "歌名" "歌手"|off · cover demo|off · ext sfx 1..5
+./esp.sh sign dnd|onair|brb|sleep|off|custom "文字" · wheel "a,b,c"|reset · music "歌名" "歌手"|off · cover demo|off · ext sfx 1..7
 ./esp.sh vol 0..100|mute|unmute · cc open|close   # speaker volume (50 = original) / control center
 ./esp.sh focus quiet|sleep|off · sleep 02:00-06:00|off   # 勿扰 / 睡眠 (screen off) and the daily sleep window
+./esp.sh clock on|off|next|prev|0..6                     # full-screen clock mode (Focus > Clock, 7 styles)
 python3 scripts/now_playing.py [--once] [--dry-run] [--no-cover] [--save-cover c.rgb565]   # Mac Now Playing -> Bemfa kikimusic (+ covers via the hub); UID remembered in server/secrets/bemfa_uid
 ./esp.sh music-agent install|status|log|restart|uninstall   # the same as a LaunchAgent at login (copies into ~/Library/Application Support/KikiNowPlaying; UID via a macOS dialog)
 
 ./esp.sh sim [fixtures/x.json]  # simulator window (keys listed at top of sim/main.c)
 ./esp.sh sim fixtures/23_sit.json --tool sit   # radar view with synthetic readings
+./esp.sh sim --spectrum         # Wi-Fi spectrum with a synthetic campus scene
 ./esp.sh shots                  # all simulator screenshots + shots/sheet_*.png contact sheets
 ./build-sim/dash_sim --shot out.bmp --fixture fixtures/1_ok.json --page 2 --lang en \
     [--act N] [--react N] [--agent done] [--night] [--muse "…"] [--ms 300] [--tool arcade|sign|music] \
     [--music "歌名 - 歌手"|JSON] [--cover demo|c.rgb565] [--sign dnd|onair|brb|sleep|custom:<text>] \
     [--diary day|week] [--knob click|long|turn:N|hold:N] [--swipe "x0,y0,x1,y1;tap:x,y,n"] \
     [--cc] [--volume N] [--muted] [--brightness N] [--no-speaker] \
-    [--focus quiet|sleep] [--sleep-window HH:MM-HH:MM]   # one screenshot (BMP; `sips -s format png` it)
+    [--focus quiet|sleep] [--sleep-window HH:MM-HH:MM] [--clock 0..6]   # one screenshot (BMP; `sips -s format png` it)
 cmake -S sim -B build-sim -G Ninja && cmake --build build-sim                # first sim build
 
 ./scripts/gen_fonts.sh          # REQUIRED after adding any Chinese text (see Fonts)
@@ -83,16 +87,17 @@ Flight tests: `python3 -m unittest discover -s server -p 'test_*.py'` and `ctest
 | sensor | `app_sensor.c` + `sht3x.c` | SHT3x single-shot read every 5 s on its own I2C controller, SDA GPIO13 / SCL GPIO14 (user-confirmed 2026-11-16), VCC 3V3. Touch stays on GPIO15/16. Probe 0x44/0x45; validate both CRCs; invalidate after 3 failed samples and retry. Updates existing `sensor_valid` / `temp_c` / `humidity` under the state mutex, never LVGL |
 | sit | `app_sit.c` + `dash_sit.c` | HLK-LD2402 J2 `T` to GPIO21 (UART1 RX only). Auto-probes 115200/921600 text reports. The local monotonic desk timer starts within `sit_range` and then accepts readings up to 4/3 of it (`dash_sit_hold_cm`), because the radar's distance for a still person drifts outwards. It counts from the first in-range report to the latest seated one. Ten seconds without a seated reading shows away (display only). A stay ends only after 60 s (`DASH_SIT_LEAVE_MS`) without one, whatever the cause: left, OFF, a silent radar or link. Relayed sample gaps and extension restarts never reset it, and `EXT STATUS` counts them as `radar_gaps`. Only `dash/sit_en` and `dash/sit_range` live in NVS. After one hour, the UI consumes the once-per-stay reminder on an in-range report when higher-priority notices are clear. `SIT demo` / `--sit-demo` play the labelled A stretch without changing the session |
 
+- Boot history (`app_boot.c`): each boot's reset reason is counted in NVS `dash/boot_stats` once storage is ready (the fetch loop calls it even offline) and sent as `X-Dash-Boot` on status polls. The hub's `DeviceLog` appends boots, offline (no poll for 120 s)/online transitions and 10-minute samples to `/var/lib/esp-dash/device_log.jsonl` (0600, trimmed at 1 MiB); `./esp.sh devlog` prints it. Added after the 2026-12 main board died with no record of why.
 - State lives in `app_state.c`: one `dash_state_t` behind a mutex (`app_lock`/`app_unlock`). The state and the fetch task's HTTPS response buffer prefer PSRAM, with an internal-heap fallback. If both heaps fail to provide the buffer, fetch retries allocation every 30 s while online.
 - Other tasks request UI work through flags the UI task polls (lang, `CAT`, mirror, dirty). They never call LVGL.
 - The UI writes night/pomodoro status back into the state so the LED task can follow it.
 - The Tools tile has eight child views and one shared back button; desk time, Wi-Fi, arcade, sign and music are created only while open (`lazy_tools` in `dash_ui.c`). In the arcade the back button first leaves a game for the arcade menu (`dash_arcade_ui_back()`). The desk-time view allocates its readout while open. The UI task reads its radar snapshot under the same mutex as the serial diagnostics. Simulator desk-time snapshots live in fixture _sim.sit.
-- SHT3x temperature/humidity appears in the existing home-page environment label. `./esp.sh dash` includes sensor freshness/errors and KY-016 PWM diagnostics. `LED 48|38|off` still configures only the onboard WS2812; the external KY-016 follows the same shared light rules independently.
+- SHT3x temperature/humidity appears in the existing home-page environment label. The main-board sensor runs on either Wi-Fi route. A valid local reading takes precedence over fresh extension readings. `./esp.sh dash` includes sensor source, freshness, errors and KY-016 PWM diagnostics. `LED 48|38|off` still configures only the onboard WS2812; the external KY-016 follows the same shared light rules independently.
 - Hardware validation 2026-11-16: OTA completed with boot verification; the user confirmed live temperature/humidity numbers on the home page and normal touch. KY-016 physical colours have not yet been visually verified.
 
 **Data.**
 - `dash_model_parse()` reads the hub JSON. The schema and the server side are in `server/dashd.py`:
-  - `hub` mode on 8.138.138.222 polls GitHub and its contributions page, and aggregates `cpu_hist`.
+  - `hub` mode on 8.138.182.186 polls GitHub and its contributions page, and aggregates `cpu_hist`.
   - `agent` mode on the other two servers pushes metrics to the hub.
 - The `fixtures/*.json` files serve three purposes:
   - simulator input, plus an optional `_sim` section for device-side state;
@@ -149,7 +154,7 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 
 **Arcade, status sign, Now Playing.**
 - Logic is pure C in `dash_model` (`dash_arcade.c`: fish game and wheel, deterministic per seed; `dash_music.c`), UI in `dash_arcade_ui.c`, `dash_sign_ui.c`, `dash_music_ui.c`. Moving game sprites are small `lv_image`s over a static PSRAM background, so a frame resends only small areas over SPI; the wheel redraws only while spinning.
-- Sounds: the UI calls the sfx callback unless the control center's global mute/volume 0 silences it (best score `dash/fish_best`); `app_ui.c` drops them at night; `app_ext_play_sfx()` wakes the extension task, which sends KEX1 command `KIKI_EXT_SFX + id` (16..20) on its poll socket. **The extension never answers a sound**: a reply would be read as a wrong poll answer. The 200 ms poll cadence is time-based (`next_cycle`), not one poll per wake-up. `ext_audio.c` keeps I2S open 1.5 s after the last sound and shares the `busy` flag with tone/song.
+- Sound effects use `dash_sfx.c` on the extension and in the Mac WAV preview (`dash_sfx_preview`). Arcade IDs 1–5, pet 6 and Pomodoro completion 7 share the UI callback and respect global mute, volume 0, night and sleep. Quiet also silences Pomodoro completion. The completion chime takes priority over ordinary queued sounds and plays to the end. `app_ext_play_sfx()` wakes the extension task, which sends KEX1 command `KIKI_EXT_SFX + id` (16..22) on the poll socket. **The extension never answers a sound** because a reply would be read as a poll answer. Polls stay on a 200 ms schedule. `ext_audio.c` keeps I2S open 1.5 s after the last sound and shares `busy` with the diagnostic tone and song.
 - Status sign: a full-screen overlay on `ui.scr`, closed by any tap, a knob click, leaving Tools, or OTA; a language rebuild re-hangs it. `dash_state_t.sign_mode` (UI-owned, mirrored like night/pomo) gives the LED its own patterns, ranked night > Muse/agent flashes > sign > offline/CI/pomodoro. Custom text: NVS `dash/sign_text`, drawn in zh16 at 2x.
 - The Tools, Arcade and Status menus share a knob selection border that clears after 10 seconds, on page or view changes, and on language rebuilds. Each menu keeps its selection for the next knob click.
 - Now Playing: Bemfa topic `kikimusic` -> `app_music_arrived()` -> `st->music` only (never mailbox, `muse_seq`, LED or NVS). Replay protection is in RAM: within 3 s of (re)subscribing only JSON with a `ts` under 10 minutes old is accepted. Kiki's `listening` layer sits between pomodoro and the routine; the room bubble opens the music tool. Titles are not logged. zh16 holds all of GB2312 (both hanzi levels, symbols, kana) for song titles.
@@ -161,9 +166,10 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 **Control center** (`dash_cc_ui.c`).
 - A swipe down on the room (or the top bar above it) opens a panel on `ui.scr` below the top bar, which stays visible; popups, toasts and OTA (`lv_layer_top`) stay above it. It slides inside a transparent clip frame; the closing animation owns copies of the bar descriptors and frees the pixels in `deleted_cb`, so a language rebuild mid-slide is safe.
 - Layout (panel coords): Now Playing card (tap = Tools > Music; titles in zh16), two 84x144 `dash_pix` bars (CELL 2, icons at 3x, sentinel ink recoloured per row so it reads on fill and track), names (the volume name turns into 「副板未连接」 without the speaker), then Focus and Mute tiles. Panel children that leave it (music, status sign, sleep) use `lv_async_call`, never deleting the panel inside its own event. Drags are relative (a tap never jumps); bars turn off gesture bubbling, the panel closes on a swipe up, a tap on an empty spot, a knob click, 15 s idle, page changes and OTA; `rebuild()` reopens it. The knob turns volume, HOLD_TURN brightness (no paging while open). The flyover scene waits while it is open.
-- Levels live in the module across rebuilds. Volume `dash/sfx_vol` (0..100, default 50) and the **global** mute `dash/sfx_mute` (the arcade's former game mute, same key; its speaker button now toggles this one, and `sfx()` checks `dash_cc_ui_audible()`). Brightness reuses `dash/lcd_bl` (min 10 in the UI) through `app_lcd_set_backlight()`; `app_ui.c` follows serial `LCD bl` changes. Callbacks report every step; `commit` persists and plays a preview tick (even at night: it is a deliberate action).
+- Levels live in the module across rebuilds. Volume `dash/sfx_vol` (0..100, default 50) and the **global** mute `dash/sfx_mute` (the arcade's former game mute, same key). The arcade's speaker button toggles that mute and `play_ui_sfx()` checks `dash_cc_ui_audible()`. Brightness reuses `dash/lcd_bl` (min 10 in the UI) through `app_lcd_set_backlight()`; `app_ui.c` follows serial `LCD bl` changes. Callbacks report every step; `commit` persists and plays a preview tick (even at night: it is a deliberate action).
 - `dash_state_t.ext_link` (speaker line) = on the hotspot with a poll answered in the last 3 s.
-- **Focus** (`dash_focus.c` in dash_model, state kept in `dash_cc_ui.c` across `dash_ui_create`'s memset, NVS blob `dash/focus`). Named `quiet` in code because "DND" is a status sign. The Focus tile opens a list: 勿扰 (quiet), 睡眠 (sleep), 状态牌 (opens Tools > Status). Sleep starts by itself in a daily window (default 02:00-06:00, local); switching it off (or to quiet) inside the window skips the rest of that window; manual sleep ends at the next window end. Without a clock only the manual choice counts. The simulator has no window unless `--sleep-window`.
+- **Focus** (`dash_focus.c` in dash_model, state kept in `dash_cc_ui.c` across `dash_ui_create`'s memset, NVS blob `dash/focus`). Named `quiet` in code because "DND" is a status sign. The Focus tile opens a list: 勿扰 (quiet), 睡眠 (sleep), 状态牌 (opens Tools > Status), 时钟 (full-screen clock). Sleep starts by itself in a daily window (default 02:00-06:00, local); switching it off (or to quiet) inside the window skips the rest of that window; manual sleep ends at the next window end. Without a clock only the manual choice counts. The simulator has no window unless `--sleep-window`.
+- **Clock mode** (`dash_clock.c` in dash_model, `dash_clock_ui.c` + `dash_clock_faces.c` in dash_ui). Full-screen overlay on `ui.scr` (popups and OTA stay above, night dimming adds a non-clickable 50% veil, sleep still blanks over it without closing). Single tap or knob click exits; left/right swipe or knob turn cycles 7 styles (Pixel, Flip, Rect, Big, Poster, VFD, Word) with wrap and briefly shows a bottom name/dots pill; vertical swipes and hold-turn are ignored. Only the active face's objects and PSRAM `dash_pix` buffers exist at a time. Poster uses the offline HKO 2026–2099 lunar table (`dash_lunar_dates.inc`, generated by `scripts/gen_lunar.py`). Persists the chosen style in NVS `dash/clock_style`; serial `CLKFACE on|off|next|prev|0..6` (`./esp.sh clock`, leaving `CLOCK <epoch>` to `campus_net`); simulator `--clock 0..6`, key `O` (and `<-`/`->` while open). Uses `dash_font_num{36,120,160}.c` (generated by `gen_fonts.sh`).
 - Quiet and sleep gate notifications centrally in `dash_ui_on_event` / `show_muse` / `show_agent` (`notice_gate`): quiet = no popup (Kiki may still react on the room), sleep = nothing. `dash_focus_breaks_through()` (Claude/Codex ATTENTION or ERROR) always shows, and lights a sleeping screen for 30 s. Flyovers wait (`dash_ui_flight_held()`, queried live by the flight timer), the desk reminder is deferred (`dash_ui_sit_ready`), the LED holds back Muse/agent/success flashes and is dark in sleep (`dash_led_pattern`, `dash_led_timers_t.agent_src`), and arcade sounds are dropped in sleep. A crescent shows in the top bar.
 - Sleep screen: a black clickable shield on `lv_layer_sys` (above popups); `dash_ui_screen_off()` makes `app_ui.c` turn the backlight off via `app_lcd_set_blank()` (brightness kept). It is dark when nobody pressed for 30 s (`lv_display_get_inactive_time`, which counts only presses), at once when chosen by hand (`sleep_force` until the next press), never during OTA. The first press or knob use only wakes it.
 - KEX1 one-way `KIKI_EXT_VOLUME + pct/5` (32..52), never answered like sounds; the main board sends it before any queued sound, repeats it every 5 s and when a new `boot_id` appears. The extension keeps it in RAM (default level 10 = original loudness) and scales every chunk in `write_chunk()` by `(pct/50)^2` with int16 clamping, so it also changes a song mid-play. Old extensions drop the command.
@@ -175,6 +181,14 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 - Relayed updates: `./esp.sh ext ota` publishes to the hub's separate `kind=ext` store (`/opt/esp-dash/firmware-ext`, `/api/device/ext-ota/*`). `main/app_ext_ota.c` downloads into PSRAM, verifies, streams over KEXO; `ext/main/ext_ota.c` writes the other slot, records NVS `dash/ext_ota` and keeps the image only after 180 s of health (hotspot listener, a signed main-board request, campus upstream unless no NetID). USB flashes are kept at once. `EXT_OTA_TEST_FAIL_BOOT` / `EXT_OTA_BUILD_TAG` mirror the main build options.
 - The extension deauths all stations before any self-restart: an access point back within the beacon timeout silently drops frames of stations that still think they are associated. The main board also rejoins after 20 s of extension silence (`campus_net_drop_hotspot_link()`).
 - Main-board Wi-Fi tool: offline it explains the last failed check (`campus_net_last_check()` → `dash_wifi_fault()`), never through Kiki. Hotspot alerts (first-time device, turned away) are mailbox messages from `DASH_SRC_EXT` with popup; NVS `dash/wifi_seen` holds 24 MACs.
+
+**Wi-Fi spectrum.**
+
+- The main board's campus task passively scans one channel at a time (1–13), spending 120 ms scanning and at least 100 ms back on the home channel between scans. Connection checks, route switches and either board's OTA take priority. A lease interruption longer than 1 s restarts at CH1.
+- On the extension hotspot on 2026-11-29, the main board measured 3.85–3.90 s per sweep. Five minutes with the spectrum open produced zero new KEX1 timeouts or radar gaps, as did the five-minute closed baseline. The internal heap low-water mark was 15,824 B in both windows and the maximum KEX1 round trip rose from 36 to 119 ms.
+- The open, lit Spectrum view renews a 3 s lease every second. `SPECTRUM on` grants a 60 s USB diagnostic lease. `SPECTRUM off` stops it and pauses the current view until it is reopened. `SPECTRUM` reports the last complete sweep and the current channel.
+- The application keeps only primary channel, secondary channel direction and RSSI. On the hotspot route it compares the associated AP's BSSID transiently to exclude the extension's own AP. Direct campus APs count as usual. The triangle marks the associated channel on either route.
+- `app_spectrum.c` publishes complete sweeps under the state mutex. A failed channel scan leaves the last sweep visible. The busiest channel is ranked by primary AP count, with peak RSSI breaking ties. The quietest of CH1/6/11 uses the combined power across each 20 MHz band. The view keeps 62 rows in one PSRAM-backed `dash_pix` while open.
 
 **Fonts.**
 
@@ -188,7 +202,7 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 
 - **Keep the existing NVS layout unchanged.** The user authorized the one-time `dual6-v1` OTA migration: `campus_nvs` remains at 0x210000/0x6000, `otadata` is at 0x216000, and 6 MiB slots begin at 0x220000 and 0x820000. Further partition changes require an explicit migration plan and USB.
   - The partition `campus_nvs` with namespaces `profile` and `diagnostics` holds the NetID credentials.
-  - `campus.py flash` refuses unknown layouts and protects all existing NVS sectors. It snapshots the current flash before migration/recovery and verifies protected bytes before reset. Never restore a whole-chip snapshot for a routine rollback.
+  - `campus.py flash` refuses unknown layouts and protects all existing NVS sectors. It snapshots the current flash before migration/recovery and verifies protected bytes before reset. Never restore a whole-chip snapshot for a routine rollback. A brand-new N16R8 board is installed once with `flash --adopt-factory --port` (main) or `ext flash --adopt-factory` (extension); both accept only the exact `EXT_VENDOR_LAYOUT` with blank `campus_nvs`.
   - New settings belong in the `dash` or `muse` namespaces.
   - Normal USB updates write the inactive OTA slot; never blindly flash `ota_data_initial.bin`. `./esp.sh flash --recover` explicitly reinitializes boot selection to ota_0 while retaining NVS and ota_1.
   - OTA is application-only, with `ota1-` app versions, image SHA-256/ELF identity checks, and boot rollback enabled. Only the UI task draws its progress/Kiki/countdown; each of 3,2,1 is acknowledged after refresh and displayed for a full second. A verification task confirms after UI/storage/Hub health checks (120 s deadline). The `DASH_OTA_TEST_FAIL_BOOT` build option is for explicit rollback validation only.
@@ -213,5 +227,5 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
   - The device token and the Bemfa UID are written to the board's NVS via `./esp.sh token` and `./esp.sh bemfa`.
   - The Home Assistant token lives only on the hub (`/etc/esp-dash/ha_token`), and so does the Xiaomi login (inside HA's config).
   - The hub certificate exists twice, `server/certs/hub.pem` and `main/certs/hub.pem`. Regenerate both together.
-- **Screen power.** The board's `5Vin` pin is input-only until its `IN-OUT` pads are bridged, so the screen's VCC is on 3V3.
+- **Screen power.** The screen's VCC is on the board's `5Vin`, with the `IN-OUT` pads bridged (otherwise 5Vin is input-only). This is the user's choice of 2026-12-07, and the old board was wired the same way. The module is LCDwiki MSP2833/MSP2834. Its backlight runs from the module's own XC6206 3.3 V LDO. It level-shifts CTP_SDA/CTP_SCL with BSS138s and pulls the header side up to VCC through 10K, so GPIO15/16 idle at 5 V through 10K. That is out of spec, but the user accepted it. The live 5Vin sits between GPIO14 (SHT30 SCL) and GND. A hot-plug slip there is the leading suspect for the dead old board, so never hot-plug near it.
 - **Screen quirks are settings, not code.** Colour order, inversion, mirroring and the touch transform are `LCD_F_*` bits in NVS `dash/lcd_flags` (default MADCTL 0x48 = MX|BGR, touch untransformed). The backlight stays off until `lv_refr_now()` has drawn the first frame.

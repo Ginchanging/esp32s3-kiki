@@ -5,10 +5,14 @@ set(DASH_UI_SRCS
     dash_calendar_ui.c
     dash_health_ui.c
     dash_tools_ui.c
+    dash_sit_notice.c
+    dash_spectrum_ui.c
     dash_sign_ui.c
     dash_music_ui.c
     dash_arcade_ui.c
     dash_cc_ui.c
+    dash_clock_ui.c
+    dash_clock_faces.c
     dash_season.c
     dash_ota_ui.c
     dash_i18n.c
@@ -18,7 +22,10 @@ set(DASH_UI_SRCS
     fonts/dash_font_zh12.c
     fonts/dash_font_zh16.c
     fonts/dash_font_zh20.c
-    fonts/dash_font_clock.c)
+    fonts/dash_font_clock.c
+    fonts/dash_font_num36.c
+    fonts/dash_font_num120.c
+    fonts/dash_font_num160.c)
 if(ESP_PLATFORM)
     idf_component_register(SRCS ${DASH_UI_SRCS} INCLUDE_DIRS "include" REQUIRES lvgl dash_model)
     # frame tables list only the fields they need
@@ -29,5 +36,6 @@ else()
     target_link_libraries(dash_ui PUBLIC lvgl dash_model)
     target_compile_options(dash_ui PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
     set_source_files_properties(fonts/dash_font_zh12.c fonts/dash_font_zh16.c
-        fonts/dash_font_zh20.c fonts/dash_font_clock.c sprites/dash_sprites.c PROPERTIES COMPILE_OPTIONS "-w")
+        fonts/dash_font_zh20.c fonts/dash_font_clock.c fonts/dash_font_num36.c
+        fonts/dash_font_num120.c fonts/dash_font_num160.c sprites/dash_sprites.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()

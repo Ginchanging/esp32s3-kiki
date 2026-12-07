@@ -5,16 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Sound effects the extension's speaker can play (KEX1 command = 15 + value). */
-typedef enum {
-    DASH_SFX_NONE = 0,
-    DASH_SFX_TICK,  /* the wheel's pointer passes a peg */
-    DASH_SFX_CATCH, /* a dried fish caught */
-    DASH_SFX_BONUS, /* a golden fish caught */
-    DASH_SFX_MISS,  /* a fish dropped, or a bone caught */
-    DASH_SFX_WIN,   /* the wheel stopped, or a new best score */
-    DASH_SFX_COUNT,
-} dash_sfx_t;
+#include "dash_sfx.h"
 
 /* ---- catch the dried fish ---- */
 #define DASH_FISH_FIELD_W 220

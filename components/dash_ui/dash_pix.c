@@ -123,6 +123,7 @@ static const uint8_t *glyph(char c)
     static const uint8_t bang[7] = {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04};
     static const uint8_t plus[7] = {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
     static const uint8_t times[7] = {0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11}; /* 'x' */
+    static const uint8_t dot[7] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18};   /* '.' */
     static const uint8_t blank[7] = {0};
     if (c >= '0' && c <= '9') {
         return digits[c - '0'];
@@ -133,6 +134,8 @@ static const uint8_t *glyph(char c)
     switch (c) {
     case 'x':
         return times;
+    case '.':
+        return dot;
     case '!':
         return bang;
     case '+':
@@ -152,7 +155,7 @@ static const uint8_t *glyph(char c)
 
 static int glyph_w(char c)
 {
-    return c == ':' ? 4 : c == ' ' ? 3 : 5;
+    return c == '.' ? 2 : c == ':' ? 4 : c == ' ' ? 3 : 5;
 }
 
 int dash_pix_text_width(const char *s, int scale)
@@ -204,5 +207,115 @@ void dash_pix_chars(dash_pix_t *p, const char *rows, int stride, int w, int h, i
                 dash_pix_rect(p, x + cx * scale, y + cy * scale, scale, scale, outline);
             }
         }
+    }
+}
+
+static uint32_t utf8_next(const char **sp)
+{
+    const unsigned char *s = (const unsigned char *)*sp;
+    if (!*s) return 0;
+    uint32_t cp;
+    if (s[0] < 0x80) {
+        cp = s[0];
+        *sp += 1;
+    } else if ((s[0] & 0xE0) == 0xC0 && s[1]) {
+        cp = ((uint32_t)(s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+        *sp += 2;
+    } else if ((s[0] & 0xF0) == 0xE0 && s[1] && s[2]) {
+        cp = ((uint32_t)(s[0] & 0x0F) << 12) | ((uint32_t)(s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+        *sp += 3;
+    } else if ((s[0] & 0xF8) == 0xF0 && s[1] && s[2] && s[3]) {
+        cp = ((uint32_t)(s[0] & 0x07) << 18) | ((uint32_t)(s[1] & 0x3F) << 12) |
+             ((uint32_t)(s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+        *sp += 4;
+    } else {
+        cp = s[0];
+        *sp += 1;
+    }
+    return cp;
+}
+
+static uint32_t utf8_peek(const char *s)
+{
+    return utf8_next(&s);
+}
+
+int dash_pix_font_width(const lv_font_t *font, const char *utf8)
+{
+    if (!font || !utf8) return 0;
+    int w = 0;
+    const char *s = utf8;
+    while (*s) {
+        uint32_t cp = utf8_next(&s);
+        uint32_t next = *s ? utf8_peek(s) : 0;
+        w += (int)lv_font_get_glyph_width(font, cp, next);
+    }
+    return w;
+}
+
+static void blend_over(uint32_t *dst, uint32_t rgb, uint32_t a)
+{
+    if (a == 0) return;
+    if (a >= 255) {
+        *dst = 0xFF000000u | (rgb & 0xFFFFFFu);
+        return;
+    }
+    uint32_t bg = *dst;
+    uint32_t bga = (bg >> 24) & 0xFFu;
+    if (bga == 0) {
+        *dst = (a << 24) | (rgb & 0xFFFFFFu);
+        return;
+    }
+    uint32_t fr = (rgb >> 16) & 0xFFu, fg = (rgb >> 8) & 0xFFu, fb = rgb & 0xFFu;
+    uint32_t br = (bg >> 16) & 0xFFu, bgc = (bg >> 8) & 0xFFu, bb = bg & 0xFFu;
+    uint32_t inv = 255u - a;
+    uint32_t r = (fr * a + br * inv + 127u) / 255u;
+    uint32_t g = (fg * a + bgc * inv + 127u) / 255u;
+    uint32_t b = (fb * a + bb * inv + 127u) / 255u;
+    uint32_t out_a = a + (bga * inv + 127u) / 255u;
+    *dst = (out_a << 24) | (r << 16) | (g << 8) | b;
+}
+
+void dash_pix_font_text(dash_pix_t *p, const lv_font_t *font, const char *utf8,
+                        int x, int y, uint32_t rgb, uint8_t opa)
+{
+    if (!p || !p->px || !font || !utf8 || opa == 0) return;
+    int baseline_y = y + font->line_height - font->base_line;
+    const char *s = utf8;
+    int pen_x = x;
+    while (*s) {
+        uint32_t cp = utf8_next(&s);
+        uint32_t next = *s ? utf8_peek(s) : 0;
+        lv_font_glyph_dsc_t g;
+        memset(&g, 0, sizeof(g));
+        if (!lv_font_get_glyph_dsc(font, &g, cp, next)) continue;
+        if (g.box_w > 0 && g.box_h > 0) {
+            lv_draw_buf_t *tmp = lv_draw_buf_create(g.box_w, g.box_h, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);
+            if (tmp) {
+                const lv_draw_buf_t *bm = (const lv_draw_buf_t *)lv_font_get_glyph_bitmap(&g, tmp);
+                if (bm && bm->data) {
+                    int gx0 = pen_x + g.ofs_x;
+                    int gy0 = baseline_y - g.box_h - g.ofs_y;
+                    uint32_t stride = bm->header.stride;
+                    for (int row = 0; row < g.box_h; ++row) {
+                        int py = gy0 + row;
+                        if (py < 0 || py >= p->h) continue;
+                        const uint8_t *src = bm->data + (size_t)row * stride;
+                        uint32_t *dst = p->px + (size_t)py * (size_t)p->w;
+                        for (int col = 0; col < g.box_w; ++col) {
+                            int px = gx0 + col;
+                            if (px < 0 || px >= p->w) continue;
+                            uint8_t m = src[col];
+                            if (!m) continue;
+                            uint32_t a = opa == 255 ? (uint32_t)m : (((uint32_t)m * opa + 127u) / 255u);
+                            blend_over(&dst[px], rgb, a);
+                        }
+                    }
+                }
+                lv_font_glyph_release_draw_data(&g);
+                lv_draw_buf_destroy(tmp);
+            }
+        }
+        pen_x += g.adv_w;
     }
 }

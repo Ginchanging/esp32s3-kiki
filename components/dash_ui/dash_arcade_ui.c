@@ -148,7 +148,7 @@ static const lv_font_t *body_font(void)
 
 static void sfx(dash_sfx_t s)
 {
-    if (s != DASH_SFX_NONE && dash_cc_ui_audible() && ar.sfx_cb) ar.sfx_cb(s);
+    if (s != DASH_SFX_NONE && ar.sfx_cb) ar.sfx_cb(s);
 }
 
 static void save(void)

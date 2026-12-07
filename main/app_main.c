@@ -23,9 +23,9 @@
 
 /*
  * Wi-Fi power save is off by default. In modem-sleep the radio wakes for every
- * beacon, and those current pulses dip the 3V3 rail. The screen runs on 3V3
- * (the board's 5Vin pin is input-only, see README), and its backlight LEDs
- * have little headroom there, so the dips showed up as flicker.
+ * beacon, and those current pulses dip the 3V3 rail. When the screen ran on
+ * 3V3, its backlight (behind the module's own 3.3 V LDO) had no headroom, so
+ * the dips showed up as flicker. It now runs from the bridged 5Vin (README).
  * NVS dash/wifi_ps = 1 (./esp.sh wifips on) brings modem-sleep back.
  */
 static volatile int wifi_ps = -1; /* -1 = not loaded yet */
@@ -92,6 +92,8 @@ void app_main(void)
         .on_command = app_cmd_handle,
         .pause_hotspot_upstream = app_ext_pause_upstream,
         .route_switch_allowed = app_wifi_switch_allowed,
+        .on_survey = app_spectrum_on_survey,
+        .survey_allowed = app_spectrum_scan_allowed,
     };
     campus_net_start(&hooks);
     /* 12 KB: opening the music page from a tap peaked at ~8.3 KB (8 KB overflowed); see the

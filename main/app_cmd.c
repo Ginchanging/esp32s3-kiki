@@ -20,6 +20,7 @@
  *                         screen status, or toggle a per-module fix / set backlight or SPI clock
  *                         (NVS dash/lcd_flags, lcd_bl, lcd_mhz; applied live by the UI task)
  *   WIFIPS on|off         Wi-Fi modem-sleep (NVS dash/wifi_ps; off = steadier 3V3 for the screen)
+ *   SPECTRUM [on|off]     latest channel survey (on starts a 60 s diagnostic scan)
  *   SIT [status|on|off|range <cm>|demo]   desk-presence radar and reminder
  *   MUSIC <hex>|off       inject a Now Playing payload (JSON or "title - artist", UTF-8)
  *   COVER demo|off        labelled demo cover for the song shown (checks colours on the panel)
@@ -30,6 +31,7 @@
  *   CC open|close         the control center (brightness, volume), e.g. for mirror screenshots
  *   FOCUS off|quiet|sleep focus: quiet = no popups or flashes; sleep = screen off too (NVS dash/focus)
  *   SLEEP HH:MM-HH:MM|off the daily automatic sleep window (default 02:00-06:00)
+ *   CLKFACE on|off|next|prev|<0..6> full-screen clock mode (NVS dash/clock_style; CLOCK <epoch> sets RTC)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -301,6 +303,17 @@ bool app_cmd_handle(char *line)
         printf(P "cc %s\n", line + 3);
         return true;
     }
+    if (!strncmp(line, "CLKFACE ", 8)) {
+        const char *v = line + 8;
+        bool style_num = v[0] >= '0' && v[0] < '0' + DASH_CLOCK_STYLES && !v[1];
+        if (!style_num && strcmp(v, "on") && strcmp(v, "off") && strcmp(v, "next") && strcmp(v, "prev")) {
+            printf(P "clkface error=invalid_input\n");
+            return true;
+        }
+        app_ui_request(line);
+        printf(P "clkface request=%s\n", v);
+        return true;
+    }
     if (!strncmp(line, "WHEEL ", 6)) {
         char csv[DASH_WHEEL_TEXT] = "";
         bool reset = !strcmp(line + 6, "reset");
@@ -442,8 +455,20 @@ bool app_cmd_handle(char *line)
         sit_command(line[3] ? line + 4 : "");
         return true;
     }
+    if (!strcmp(line, "SPECTRUM") || !strncmp(line, "SPECTRUM ", 9)) {
+        const char *mode = line[8] ? line + 9 : "";
+        if (!strcmp(mode, "on") || !strcmp(mode, "off")) {
+            app_spectrum_force(!strcmp(mode, "on"));
+        } else if (*mode) {
+            printf(P "spectrum error=invalid_input\n");
+            return true;
+        }
+        app_spectrum_print_status(P);
+        return true;
+    }
     if (!strcmp(line, "DASH")) {
         app_ota_print_status(P);
+        app_boot_print_status(P);
         char tmp[80];
         bool token = app_nvs_get_str("dash", "token", tmp, sizeof(tmp)) == ESP_OK && tmp[0];
         bool uid = app_nvs_get_str("muse", "uid", tmp, sizeof(tmp)) == ESP_OK && tmp[0];

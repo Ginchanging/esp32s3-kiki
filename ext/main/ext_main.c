@@ -28,6 +28,9 @@
 
 #define PREFIX CAMPUS_USB_PREFIX
 
+_Static_assert(KIKI_EXT_SFX_LAST == KIKI_EXT_SFX + DASH_SFX_COUNT - 1,
+               "KEX1 sound command range must match the sound IDs");
+
 typedef struct {
     uint64_t at_ms;
     uint32_t seq;
@@ -353,7 +356,7 @@ static void serve(int fd)
         if (len != sizeof(in.request) || ntohl(in.request.magic) != KIKI_EXT_MAGIC) continue;
         uint32_t command = ntohl(in.request.command);
         if (command >= KIKI_EXT_SFX_FIRST && command <= KIKI_EXT_SFX_LAST) {
-            ext_trigger_sfx((uint8_t)(command - KIKI_EXT_SFX)); /* one-way: never answered */
+            ext_trigger_sfx((dash_sfx_t)(command - KIKI_EXT_SFX)); /* one-way: never answered */
             continue;
         }
         if (command >= KIKI_EXT_VOLUME && command <= KIKI_EXT_VOLUME_LAST) {

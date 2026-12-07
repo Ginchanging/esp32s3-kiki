@@ -268,6 +268,15 @@ static void volume_changed(int volume, bool muted, bool commit)
  * The copy here feeds the DASH status line on the serial task, so it changes under the lock. */
 static dash_focus_state_t saved_focus;
 static bool focus_screen_off;
+static uint32_t saved_clock_style;
+
+static void save_clock_style(int style)
+{
+    uint32_t v = (uint32_t)dash_clock_style_clamp(style);
+    if (v != saved_clock_style && app_nvs_set_u32("dash", "clock_style", v) == ESP_OK) {
+        saved_clock_style = v;
+    }
+}
 
 static void save_focus(const dash_focus_state_t *f)
 {
@@ -296,13 +305,9 @@ static void brightness_changed(int percent, bool commit)
     }
 }
 
-/* Arcade sounds go to the extension's speaker, never at night (a dorm). */
 static void play_sfx(dash_sfx_t sfx)
 {
-    bool night;
-    uint8_t phase, pct;
-    dash_ui_get_status(&night, &phase, &pct);
-    if (!night && dash_ui_get_focus() != DASH_FOCUS_SLEEP) app_ext_play_sfx((int)sfx);
+    app_ext_play_sfx(sfx);
 }
 
 /* SIGN / WHEEL / COVER from the serial port */
@@ -337,6 +342,19 @@ static void apply_ui_request(const char *line)
         if (!strcmp(line + 6, "off")) dash_ui_set_sleep_window(0, 0);
         else if (sscanf(line + 6, "%d:%d-%d:%d", &h0, &m0, &h1, &m1) == 4) {
             dash_ui_set_sleep_window(h0 * 60 + m0, h1 * 60 + m1);
+        }
+    } else if (!strncmp(line, "CLKFACE ", 8)) {
+        const char *v = line + 8;
+        if (!strcmp(v, "off")) {
+            dash_ui_clock_close();
+        } else if (!strcmp(v, "on")) {
+            dash_ui_clock_open();
+        } else if (!strcmp(v, "next") || !strcmp(v, "prev")) {
+            if (!dash_ui_clock_is_open()) dash_ui_clock_open();
+            dash_ui_clock_step(!strcmp(v, "next") ? 1 : -1);
+        } else if (v[0] >= '0' && v[0] <= '9' && !v[1]) {
+            dash_ui_clock_set_style(v[0] - '0');
+            dash_ui_clock_open();
         }
     }
 }
@@ -438,6 +456,10 @@ void ui_task(void *arg)
         dash_ui_focus_restore(&f);
         dash_ui_set_focus_cb(save_focus);
     }
+    app_nvs_get_u32("dash", "clock_style", &saved_clock_style);
+    saved_clock_style = (uint32_t)dash_clock_style_clamp((int)saved_clock_style);
+    dash_ui_clock_style_restore((int)saved_clock_style);
+    dash_ui_set_clock_style_cb(save_clock_style);
     {
         static char text[DASH_WHEEL_TEXT]; /* also holds the sign text; read once at start */
         if (app_nvs_get_str("dash", "wheel", text, sizeof(text)) == ESP_OK) dash_ui_wheel_set_custom(text);
@@ -477,7 +499,7 @@ void ui_task(void *arg)
     app_ota_ui_startup("ui_first_update");
     static dash_event_cursor_t cursor;
     uint32_t muse_seen = 0;
-    int64_t next_update = 0, next_stats = 30000;
+    int64_t next_update = 0, next_spectrum = 0, next_stats = 30000;
     uint32_t busy_max = 0, busy_total = 0;
 
     for (;;) {
@@ -616,6 +638,18 @@ void ui_task(void *arg)
             dash_wifi_status_t wifi_status;
             app_wifi_get_status(&wifi_status);
             dash_ui_set_wifi_status(&wifi_status);
+        }
+        if (now_ms >= next_spectrum) {
+            app_spectrum_view(dash_ui_spectrum_active(), !focus_screen_off && shown_bl > 0);
+            static dash_spectrum_t last;
+            dash_spectrum_t spectrum;
+            app_spectrum_get(&spectrum);
+            if (spectrum.seq != last.seq || spectrum.sweep_ch != last.sweep_ch ||
+                spectrum.home_ch != last.home_ch) {
+                dash_ui_set_spectrum(&spectrum);
+                last = spectrum;
+            }
+            next_spectrum = now_ms + 100;
         }
 
         int64_t t0 = esp_timer_get_time();

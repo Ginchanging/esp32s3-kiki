@@ -47,7 +47,7 @@ LV_FONT_DECLARE(dash_font_zh16)
 #define SENTINEL 0xFF010203u /* drawn first, then recoloured per row */
 
 enum { BAR_BRIGHT, BAR_VOLUME, BARS };
-enum { ROW_QUIET, ROW_SLEEP, ROW_SIGN, ROWS };
+enum { ROW_QUIET, ROW_SLEEP, ROW_SIGN, ROW_CLOCK, ROWS };
 static const int bar_x[BARS] = {COL_X0, COL_X1};
 
 typedef struct {
@@ -78,6 +78,7 @@ static struct {
     uint32_t last_input, active_until[BARS];
     int drag_y0, drag_v0, row_focus;
     bool dragging, drag_moved, pending[BARS], list_shown;
+    bool idle_held;
 } cc = {
     .bl = 100,
     .vol = DASH_CC_VOLUME_DEFAULT,
@@ -219,13 +220,15 @@ static const char sun_hi[9][10] = {"#...#...#", ".........", "...###...", "..###
                                    "..#####..", "...###...", ".........", "#...#...#"};
 static const char sun_lo[9][10] = {".........", "....#....", ".........", "...###...", ".#.###.#.",
                                    "...###...", ".........", "....#....", "........."};
-/* Focus glyphs, 9 x 9 cells: a crescent (quiet), "Zz" (sleep), a no-entry sign (status sign). */
+/* Focus glyphs, 9 x 9 cells: a crescent (quiet), "Zz" (sleep), a no-entry sign (status sign), a clock. */
 static const char moon_art[9][10] = {"...###...", ".####....", ".###.....", "###......", "###......",
                                      "###......", ".###.....", ".####....", "...###..."};
 static const char sleep_art[9][10] = {"#####....", "...#.....", "..#......", ".#.......", "#####....",
                                       ".....###.", "......#..", ".....#...", ".....###."};
 static const char sign_art[9][10] = {"..#####..", ".#######.", "#########", "#.......#", "#.......#",
                                      "#.......#", "#########", ".#######.", "..#####.."};
+static const char clock_art[9][10] = {"..#####..", ".#.....#.", "#...#...#", "#...#...#", "#...###.#",
+                                      "#.......#", "#.......#", ".#.....#.", "..#####.."};
 
 static void art(dash_pix_t *p, const char *rows, int stride, int w, int h, int x, int y, int cell, uint32_t rgb)
 {
@@ -485,6 +488,13 @@ static void sleep_async(void *arg)
     dash_cc_ui_focus_choose(DASH_FOCUS_SLEEP);
 }
 
+static void clock_async(void *arg)
+{
+    (void)arg;
+    dash_cc_ui_close(false);
+    dash_ui_clock_open();
+}
+
 static void pick_row(int row)
 {
     dash_focus_t mode = dash_cc_ui_focus();
@@ -495,6 +505,7 @@ static void pick_row(int row)
         else lv_async_call(sleep_async, NULL); /* the panel goes and the screen turns off */
         break;
     case ROW_SIGN: lv_async_call(open_tool_async, (void *)(intptr_t)DASH_TOOL_SIGN); break;
+    case ROW_CLOCK: lv_async_call(clock_async, NULL); break;
     default: break;
     }
 }
@@ -504,6 +515,12 @@ static void pick_row(int row)
 static void touched(void)
 {
     cc.last_input = now_ms();
+}
+
+void dash_cc_ui_hold_idle(bool hold)
+{
+    cc.idle_held = hold;
+    if (!hold) touched();
 }
 
 static void bar_event(lv_event_t *e)
@@ -601,7 +618,7 @@ static void idle_check(lv_timer_t *t)
 {
     (void)t;
     if (!cc.panel) return;
-    if (lv_tick_elaps(cc.last_input) >= IDLE_MS && !cc.dragging) {
+    if (!cc.idle_held && lv_tick_elaps(cc.last_input) >= IDLE_MS && !cc.dragging) {
         dash_cc_ui_close(true);
         return;
     }
@@ -715,22 +732,25 @@ static void build_list(lv_obj_t *p)
     lv_obj_t *title = text(back, 28, (38 - lv_font_get_line_height(body)) / 2, 128, body, T_TEXT, LV_TEXT_ALIGN_LEFT);
     lv_label_set_text(title, dash_tr(S_CC_FOCUS));
 
-    static const dash_str_t titles[ROWS] = {S_CC_QUIET, S_CC_SLEEP, S_CC_SIGN};
-    static const dash_str_t subs[ROWS] = {S_CC_QUIET_SUB, S_CC_SLEEP_SUB_MANUAL, S_CC_SIGN_SUB};
+    static const dash_str_t titles[ROWS] = {S_CC_QUIET, S_CC_SLEEP, S_CC_SIGN, S_CC_CLOCK};
+    static const dash_str_t subs[ROWS] = {S_CC_QUIET_SUB, S_CC_SLEEP_SUB_MANUAL, S_CC_SIGN_SUB, S_CC_CLOCK_SUB};
     for (int i = 0; i < ROWS; ++i) {
         focus_row_t *r = &cc.rows[i];
+        bool link = i == ROW_SIGN || i == ROW_CLOCK;
         r->box = button(p, ROW_X, ROW_Y0 + i * (ROW_H + ROW_GAP), ROW_W, ROW_H, row_clicked, (void *)(intptr_t)i);
         if (glyph(&r->icon, r->box, 12, (ROW_H - GLYPH * CELL) / 2)) {
-            draw_glyph(&r->icon, i == ROW_QUIET ? moon_art : i == ROW_SLEEP ? sleep_art : sign_art,
-                       i == ROW_SIGN ? T_BAD : T_INFO);
+            const char (*art_rows)[10] = i == ROW_QUIET ? moon_art : i == ROW_SLEEP ? sleep_art
+                                         : i == ROW_SIGN ? sign_art : clock_art;
+            uint32_t col = i == ROW_SIGN ? T_BAD : i == ROW_CLOCK ? T_ACCENT : T_INFO;
+            draw_glyph(&r->icon, art_rows, col);
         }
         r->title = text(r->box, 40, 7, ROW_W - 72, body, T_TEXT, LV_TEXT_ALIGN_LEFT);
         lv_label_set_text(r->title, dash_tr(titles[i]));
-        r->sub = text(r->box, 40, 29, ROW_W - 56, small, T_MUTED, LV_TEXT_ALIGN_LEFT);
+        r->sub = text(r->box, 40, 29, link ? ROW_W - 68 : ROW_W - 56, small, T_MUTED, LV_TEXT_ALIGN_LEFT);
         lv_label_set_text(r->sub, dash_tr(subs[i]));
         r->mark = text(r->box, ROW_W - 30, (ROW_H - lv_font_get_line_height(&lv_font_montserrat_16)) / 2, 22,
-                       &lv_font_montserrat_16, i == ROW_SIGN ? T_MUTED : T_INFO, LV_TEXT_ALIGN_CENTER);
-        lv_label_set_text(r->mark, i == ROW_SIGN ? LV_SYMBOL_RIGHT : "");
+                       &lv_font_montserrat_16, link ? T_MUTED : T_INFO, LV_TEXT_ALIGN_CENTER);
+        lv_label_set_text(r->mark, link ? LV_SYMBOL_RIGHT : "");
     }
 }
 
@@ -767,6 +787,7 @@ static void forget(void)
     if (cc.idle_timer) lv_timer_delete(cc.idle_timer);
     cc.idle_timer = NULL;
     lv_async_call_cancel(sleep_async, NULL);
+    lv_async_call_cancel(clock_async, NULL);
     lv_async_call_cancel(open_tool_async, (void *)(intptr_t)DASH_TOOL_SIGN);
     lv_async_call_cancel(open_tool_async, (void *)(intptr_t)DASH_TOOL_MUSIC);
     if (cc.list_shown) dash_menu_focus_clear();

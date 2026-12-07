@@ -8,7 +8,7 @@ COMMON = {"nvs": (1, 2, 0x9000, 0x6000, 0),
           "phy_init": (1, 1, 0xF000, 0x1000, 0),
           "campus_nvs": (1, 2, 0x210000, 0x6000, 0)}
 OLD_LAYOUT = {**COMMON, "factory": (0, 0, 0x10000, 0x200000, 0)}
-# Factory layout read from the ESP32-S3 N16R8 extension board.
+# Factory layout read from the ESP32-S3 N16R8 extension board (also offered to a new main board).
 EXT_VENDOR_LAYOUT = {"nvs": COMMON["nvs"], "phy_init": COMMON["phy_init"],
                      "factory": (0, 0, 0x10000, 0x1F0000, 0),
                      "vfs": (1, 0x81, 0x200000, 0x600000, 0)}
@@ -107,7 +107,7 @@ def plan_flash(images, previous_table, physical_size, otadata=None, recover=Fals
     previous = parse_table(previous_table)
     vendor = adopt_vendor and previous == EXT_VENDOR_LAYOUT
     if adopt_vendor and not vendor:
-        raise ValueError("副板当前不是已识别的出厂布局。")
+        raise ValueError("板子当前不是已识别的出厂布局，未写入。")
     if previous not in (OLD_LAYOUT, NEW_LAYOUT) and not vendor:
         raise ValueError("未知分区布局，拒绝修改。")
     if set(images) != {0, 0x8000, 0x216000, 0x220000}:

@@ -49,4 +49,4 @@ dash_cat_react_t dash_cat_reacting(void); /* NONE when back to the routine */
 bool dash_cat_force_look(const char *name);
 /* Draw one look into a separate small image (pomodoro page), scale 1..4. */
 void dash_cat_draw_look_into(void *dash_pix, int look, int x, int y, int scale);
-int dash_cat_sit_look(uint32_t elapsed_ms); /* the small reminder card holds the last frame */
+int dash_cat_sit_look(uint32_t elapsed_ms); /* sample the desk stretch in a separate view */

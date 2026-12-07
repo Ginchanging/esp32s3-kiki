@@ -149,7 +149,10 @@ void dash_flight_ui_page_changed(void)
 }
 
 bool dash_flight_ui_scene_active(void) { return fl.playing; }
-bool dash_flight_ui_alert_pending(void) { return fl.playing || fl.notice || fl.pending_notice || fl.queued; }
+bool dash_flight_ui_alert_pending(void)
+{
+    return fl.playing || fl.notice || ((fl.pending_notice || fl.queued) && !dash_ui_flight_held());
+}
 
 static void scene_sky(void)
 {

@@ -1,4 +1,4 @@
-"""The 2x4 toolbox, the status sign, Now Playing and the knob arcade on the shared UI."""
+"""The 2x4 toolbox and its status sign, music, arcade and spectrum views."""
 
 import subprocess
 import sys
@@ -41,6 +41,28 @@ def main():
             _, out = run("--page", "3", "--swipe", f"tap:{x},{y},1;{BACK}")
             assert f"page 3 -> 3  tool none -> {tool}" in out, out
             assert f"page 3 -> 3  tool {tool} -> none" in out, out
+
+        x, y = CARDS["wifi"]
+        # x=234 is inside the entry's extra hit area, outside the visible button.
+        open_spectrum = f"tap:{x},{y},1;tap:234,39,1"
+        for lang in ("zh", "en"):
+            args = ("--lang", lang)
+            chart = frame("--page", "3", *args, "--swipe", f"{open_spectrum};wait:3100")
+            greens = [sum(g > 80 and g > 2 * r and g > b + 30
+                          for r, g, b in (pixel(chart, x, y) for x in range(20, 220)))
+                      for y in range(145, 152)]
+            assert max(greens) > 80, greens
+            assert frame("--page", "3", *args, "--swipe", f"{open_spectrum};{BACK}") == frame("--tool", "wifi", *args)
+            assert frame("--page", "3", *args, "--swipe", f"{open_spectrum};{BACK};{BACK}") == frame("--page", "3", *args)
+        filled = frame("--spectrum")
+        selected = frame("--spectrum", "--swipe", "tap:107,201,1")
+        assert pixel(filled, 81, 201) != pixel(selected, 81, 201)  # CH6's left edge
+        assert frame("--spectrum", "--knob", "turn:1") != filled
+        assert frame("--tool", "wifi", "--knob", "turn:1") != frame("--tool", "wifi")
+        assert frame("--spectrum", "--knob", "click;wait:500") == frame("--tool", "wifi")
+        assert frame("--spectrum", "--swipe", "lang") == frame("--tool", "wifi", "--lang", "en")
+        paused = ("--spectrum", "--ext-ota", "42")
+        assert frame(*paused, "--ms", "4000") == frame(*paused) != filled
 
         # Nothing scrolls on the menu or the room, so the vertical shortcut still works.
         _, out = run("--page", "3", "--swipe", "120,100,120,250")

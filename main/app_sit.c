@@ -21,6 +21,11 @@ static uint64_t monotonic_ms(void)
     return (uint64_t)(esp_timer_get_time() / 1000);
 }
 
+static bool local_radar_enabled(void)
+{
+    return !campus_net_uses_hotspot();
+}
+
 static void load_settings_locked(void)
 {
     if (sit.settings_loaded || !campus_net_storage_ready()) return;
@@ -109,7 +114,7 @@ void app_sit_print_status(const char *prefix)
     dash_sit_status_t status = status_locked(now);
     int age = sit.seat.have_report ? (int)((now - sit.seat.last_ms) / 1000) : -1;
     int baud = sit.baud;
-    bool local = app_local_sensors_enabled();
+    bool local = local_radar_enabled();
     esp_err_t error = sit.uart_error;
     app_unlock(false);
 
@@ -124,7 +129,7 @@ void app_sit_print_status(const char *prefix)
 static void accept_report(bool remote, esp_err_t err, int baud, uint64_t at, int cm)
 {
     app_lock();
-    if (remote != app_local_sensors_enabled()) {
+    if (remote != local_radar_enabled()) {
         sit.baud = baud;
         sit.uart_error = err;
         if (err != ESP_OK) {
@@ -148,7 +153,7 @@ static void radar_report(esp_err_t err, int baud, uint64_t at, int cm)
 void sit_task(void *arg)
 {
     static const kiki_radar_driver_t driver = {
-        .enabled = app_local_sensors_enabled, .report = radar_report,
+        .enabled = local_radar_enabled, .report = radar_report,
     };
     kiki_radar_task((void *)&driver);
 }
@@ -156,7 +161,7 @@ void sit_task(void *arg)
 void app_sit_source_reset(bool remote)
 {
     app_lock();
-    if (remote != app_local_sensors_enabled()) {
+    if (remote != local_radar_enabled()) {
         sit.seat = (dash_sit_t){0};
         sit.baud = 0;
         sit.uart_error = ESP_OK;

@@ -13,6 +13,7 @@
 void dash_cc_ui_open(lv_obj_t *scr, bool anim);
 void dash_cc_ui_close(bool anim);
 bool dash_cc_ui_is_open(void);
+void dash_cc_ui_hold_idle(bool hold); /* restart its idle countdown when uncovered */
 /* Forget objects deleted with their screen (language rebuild): reports whether it was open. */
 bool dash_cc_ui_destroy(void);
 /* Speaker link, Now Playing, the clock for focus (expires what has run out). */

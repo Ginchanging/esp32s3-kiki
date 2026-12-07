@@ -97,6 +97,22 @@ class CoverTest(unittest.TestCase):
         px = bytes(range(256)) * (np.COVER_BYTES // 256) + bytes(np.COVER_BYTES % 256)
         self.assertEqual(np.cover_id(px), hashlib.sha256(px).hexdigest()[:16])
 
+    def test_upload_uses_certified_ip_for_the_default_hub(self):
+        cid = "0123456789abcdef"
+        reply = mock.Mock(status=200)
+        reply.read.return_value = json.dumps({"id": cid}).encode()
+        cases = ((np.HUB, (np.HUB_IP, 8443), np.HUB_IP),
+                 ("https://127.0.0.1:18443", ("127.0.0.1", 18443), np.HUB_CN))
+        for hub, address, name in cases:
+            with self.subTest(hub=hub), \
+                    mock.patch.object(np.ssl, "create_default_context") as context, \
+                    mock.patch.object(np.socket, "create_connection") as connect, \
+                    mock.patch.object(np.http.client.HTTPSConnection, "getresponse", return_value=reply):
+                self.assertEqual(np.upload(hub, "token", bytes(np.COVER_BYTES)), cid)
+                context.assert_called_once_with(cafile=str(np.HUB_CA))
+                connect.assert_called_once_with(address, timeout=10)
+                context.return_value.wrap_socket.assert_called_once_with(connect.return_value, server_hostname=name)
+
     def test_upload_once_and_retry(self):
         px = bytes(np.COVER_BYTES)
         calls, answers = [], ["fail", np.cover_id(px)]

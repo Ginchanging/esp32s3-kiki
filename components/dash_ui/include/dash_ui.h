@@ -11,7 +11,9 @@
 #include "dash_model.h"
 #include "dash_actions.h"
 #include "dash_arcade.h"
+#include "dash_clock.h"
 #include "dash_sit.h"
+#include "dash_spectrum.h"
 #include "dash_wifi.h"
 #include "lvgl.h"
 
@@ -41,7 +43,7 @@ typedef void (*dash_ui_mi_cb_t)(const char *dev, int on, int bri);
 typedef void (*dash_ui_calendar_cb_t)(int32_t day, uint16_t offset);
 typedef uint32_t (*dash_ui_action_cb_t)(const dash_action_query_t *query); /* NULL cancels */
 typedef bool (*dash_ui_wifi_cb_t)(bool direct);
-/* Arcade sounds; the app decides whether the extension's speaker plays them (night, link). */
+/* UI sounds that pass the mute, night and Focus settings. */
 typedef void (*dash_ui_sfx_cb_t)(dash_sfx_t sfx);
 /* The fish game's best score changed: persist it. */
 typedef void (*dash_ui_arcade_save_cb_t)(uint32_t fish_best);
@@ -53,6 +55,8 @@ typedef void (*dash_ui_volume_cb_t)(int volume, bool muted, bool commit);
 typedef void (*dash_ui_brightness_cb_t)(int percent, bool commit);
 /* Focus (control center): the stored choice and sleep window changed; persist the state. */
 typedef void (*dash_ui_focus_cb_t)(const dash_focus_state_t *focus);
+/* Clock mode (control center > Focus > Clock): the chosen style changed; persist it. */
+typedef void (*dash_ui_clock_style_cb_t)(int style);
 
 /* Allocator for pixel-art image buffers; call before dash_ui_create(). The CPU only reads
  * them while blending, so the board keeps even small ones out of internal RAM. */
@@ -101,6 +105,9 @@ void dash_ui_set_calendar_cb(dash_ui_calendar_cb_t cb);
 void dash_ui_set_action_cb(dash_ui_action_cb_t cb);
 void dash_ui_set_wifi_cb(dash_ui_wifi_cb_t cb);
 void dash_ui_set_wifi_status(const dash_wifi_status_t *status);
+void dash_ui_open_spectrum(void); /* from the Wi-Fi tool */
+bool dash_ui_spectrum_active(void);
+void dash_ui_set_spectrum(const dash_spectrum_t *spectrum);
 /* Invoke on the UI task; NULL means the requested detail is unavailable. */
 void dash_ui_action_reply(uint32_t seq, const dash_action_page_t *page);
 /* A DASH_EVK_MI_DONE event -> a mailbox message in the current language (false for other events). */
@@ -170,6 +177,15 @@ const dash_focus_state_t *dash_ui_get_focus_state(void);
 bool dash_ui_set_sleep_window(int from_min, int to_min); /* local minutes; equal = no window */
 /* The sleep screen is up: the app turns the backlight off. */
 bool dash_ui_screen_off(void);
+/* Full-screen clock mode (Focus > Clock): tap/click exits, swipe/knob cycles styles. */
+void dash_ui_set_clock_style_cb(dash_ui_clock_style_cb_t cb);
+void dash_ui_clock_style_restore(int style); /* no callback */
+void dash_ui_clock_open(void);
+void dash_ui_clock_close(void);
+bool dash_ui_clock_is_open(void);
+void dash_ui_clock_set_style(int style);
+void dash_ui_clock_step(int delta);
+int  dash_ui_clock_get_style(void);
 /* Comma-separated UTF-8 options (2..8, each up to 23 bytes) for the wheel's custom set;
  * NULL or "" removes it. Returns the number of options kept (0 = removed/invalid). */
 int dash_ui_wheel_set_custom(const char *csv);

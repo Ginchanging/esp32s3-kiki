@@ -27,7 +27,7 @@ static atomic_uint gateway;
 static atomic_uint link_generation;
 static atomic_uint replies, timeouts, max_rtt_ms;
 static atomic_uint radar_gaps; /* polls that missed radar samples the extension no longer held */
-static atomic_uint pending_sfx; /* latest arcade sound to send (dash_sfx_t), 0 = none */
+static atomic_uint pending_sfx; /* one sound to send, with priority for a pending timer chime */
 static atomic_uint sfx_sent;
 static atomic_int volume_pct = -1; /* control center volume, -1 = not restored yet */
 static atomic_bool volume_dirty;
@@ -468,7 +468,10 @@ static void consume_reply(ext_reports_t *reports, const kiki_ext_reply_t *reply,
 void app_ext_play_sfx(int sfx)
 {
     if (sfx <= DASH_SFX_NONE || sfx >= DASH_SFX_COUNT || !ext_task_handle) return;
-    atomic_store(&pending_sfx, (unsigned)sfx); /* a newer sound replaces one not yet sent */
+    unsigned pending = atomic_load(&pending_sfx);
+    do {
+        if (pending == DASH_SFX_POMO_DONE && sfx != DASH_SFX_POMO_DONE) return;
+    } while (!atomic_compare_exchange_weak(&pending_sfx, &pending, (unsigned)sfx));
     xTaskNotifyGive(ext_task_handle);
 }
 
@@ -534,7 +537,7 @@ void app_ext_task(void *arg)
             remote = selected;
             reports = (ext_reports_t){0};
             app_sit_source_reset(remote);
-            app_sensor_source_reset(remote);
+            app_sensor_remote_reset();
             atomic_store(&replies, 0);
             atomic_store(&timeouts, 0);
             atomic_store(&max_rtt_ms, 0);

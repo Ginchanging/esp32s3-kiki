@@ -10,10 +10,13 @@
 #include "dash_calendar_ui.h"
 #include "dash_health_ui.h"
 #include "dash_tools_ui.h"
+#include "dash_spectrum_ui.h"
 #include "dash_arcade_ui.h"
 #include "dash_cc_ui.h"
+#include "dash_clock_ui.h"
 #include "dash_music_ui.h"
 #include "dash_sign_ui.h"
+#include "dash_sit_notice.h"
 #include "dash_season.h"
 #include "dash_ota_ui.h"
 #include "dash_i18n.h"
@@ -32,7 +35,6 @@ LV_FONT_DECLARE(dash_font_zh20)
 #define INNER_W (DASH_UI_W - 2 * PAD)
 
 #define BREAK_MS (5 * 60 * 1000)
-#define SIT_NOTICE_MS 8000
 #define HEAT_COLS (DASH_CONTRIB_DAYS / 7)
 #define HEAT_CELL 10
 #define SPARK_W 136
@@ -85,6 +87,7 @@ static struct {
     dash_tool_t tool, tool_focus;
     dash_sit_status_t sit_status;
     dash_wifi_status_t wifi_status;
+    dash_spectrum_t spectrum;
     /* home */
     lv_obj_t *wall, *sky, *sun, *moon_bite, *stars[7], *date, *env, *cat_img, *bubble_name, *bubble_text, *night_veil;
     bool bubble_music; /* the bubble shows Now Playing: a tap opens Tools > Music */
@@ -121,14 +124,7 @@ static struct {
     /* popup */
     lv_obj_t *popup;
     lv_timer_t *popup_timer;
-    struct {
-        lv_timer_t *timer;
-        lv_obj_t *speech, *card;
-        dash_pix_t cat;
-        uint32_t started;
-        int look;
-        bool demo;
-    } sit;
+    bool sit_pending, sit_demo;
 
     int page;
     bool have_last;
@@ -150,6 +146,8 @@ static struct {
     bool night;
 } ui = {.debug_activity = -1, .debug_night = -1, .last_activity = -1};
 
+static dash_ui_sfx_cb_t sfx_cb;
+
 static struct {
     dash_pomo_phase_t phase, paused_from;
     uint32_t end_tick, remain_ms;
@@ -166,7 +164,7 @@ static void update_mihome(const dash_state_t *st);
 static void toast(const char *text);
 static void knob_rebuild(void);
 static void action_close(void);
-static void sit_close(void);
+static void sit_sync(void);
 static void popup_close(void);
 static void sleep_sync(void);
 static void sleep_tick(lv_timer_t *t);
@@ -507,7 +505,7 @@ static void pomo_reset(void)
     pomo.phase = DASH_POMO_IDLE;
 }
 
-static void pomo_tick(void)
+static bool pomo_tick(void)
 {
     if (ui.last_now && local_yday(ui.last_now) != pomo.yday) {
         pomo.yday = local_yday(ui.last_now);
@@ -523,17 +521,18 @@ static void pomo_tick(void)
             pomo.end_tick = tick_now() + BREAK_MS;
             dash_cat_react(DASH_CAT_REACT_POMO_DONE);
             bubble_say(dash_tr(S_REACT_POMO_DONE), 6000);
+            return true;
         } else {
             pomo.phase = DASH_POMO_IDLE;
         }
     }
+    return false;
 }
 
 /* ------------------------------------------------------------------ Kiki's bubble */
 
 static void bubble_say(const char *text, uint32_t ms)
 {
-    sit_close();
     ui.flight_bubble = false;
     snprintf(ui.bubble_override, sizeof(ui.bubble_override), "%s", text);
     ui.bubble_until = tick_now() + ms;
@@ -559,6 +558,14 @@ static bool is_night(void)
         return ui.debug_night;
     }
     return current_activity() == DASH_ACT_SLEEP;
+}
+
+static void play_ui_sfx(dash_sfx_t sfx)
+{
+    if (!sfx_cb || !dash_cc_ui_audible() || (ui.have_last && is_night()) || dash_ota_ui_active()) return;
+    const dash_focus_t focus = dash_cc_ui_focus();
+    if (focus == DASH_FOCUS_SLEEP || (focus == DASH_FOCUS_QUIET && sfx == DASH_SFX_POMO_DONE)) return;
+    sfx_cb(sfx);
 }
 
 static dash_cat_mood_t current_mood(const dash_state_t *st, int64_t now, char *line, size_t n)
@@ -624,14 +631,21 @@ static void bubble_clicked(lv_event_t *e)
     if (ui.bubble_music) dash_ui_open_tool(DASH_TOOL_MUSIC);
 }
 
+static void cat_touch(void)
+{
+    const bool new_touch = dash_cat_reacting() != DASH_CAT_REACT_TOUCH;
+    dash_cat_react(DASH_CAT_REACT_TOUCH);
+    touch_report();
+    if (new_touch) play_ui_sfx(DASH_SFX_PET);
+}
+
 static void cat_clicked(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED) {
         dash_ui_pomo_toggle();
         return;
     }
-    dash_cat_react(DASH_CAT_REACT_TOUCH);
-    touch_report();
+    cat_touch();
 }
 
 /* ------------------------------------------------------------------ build */
@@ -678,9 +692,9 @@ static void show_tool_view(void)
             lazy_tools[i].create(ui.tool_pane[t]);
             lv_obj_move_to_index(ui.tool_back, -1);
         } else if (ui.tool != t && ui.tool_pane[t]) {
+            lazy_tools[i].destroy();
             lv_obj_delete(ui.tool_pane[t]);
             ui.tool_pane[t] = NULL;
-            lazy_tools[i].destroy();
         }
     }
     show(ui.tool_menu, ui.tool == DASH_TOOL_NONE);
@@ -828,6 +842,10 @@ static void page_gesture(lv_event_t *e)
         return;
     }
     lv_dir_t dir = lv_indev_get_gesture_dir(indev);
+    if (dash_clock_ui_is_open()) {
+        lv_indev_wait_release(indev);
+        return;
+    }
     if (dash_cc_ui_is_open()) { /* a swipe on the top bar above the panel */
         lv_indev_wait_release(indev);
         if (dir == LV_DIR_TOP) dash_cc_ui_close(true);
@@ -1608,10 +1626,11 @@ static void build_mihome(lv_obj_t *t)
 static void destroy_pix(void)
 {
     dash_cc_ui_destroy(); /* rebuild() opens it again */
+    dash_clock_ui_destroy(); /* keeps open flag: rebuild() hangs it again */
     action_close();
     dash_tools_ui_destroy();
     dash_sit_ui_destroy();
-    dash_wifi_ui_destroy();
+    dash_wifi_ui_destroy(); /* also closes the spectrum pane */
     dash_arcade_ui_destroy();
     dash_music_ui_destroy();
     dash_sign_ui_destroy(); /* keeps the sign itself: rebuild() hangs it again */
@@ -1631,6 +1650,7 @@ static void tool_back_clicked(lv_event_t *e)
 {
     if (dash_ota_ui_active()) return;
     if (ui.tool == DASH_TOOL_ARCADE && dash_arcade_ui_back()) return; /* a game -> the arcade menu */
+    if (ui.tool == DASH_TOOL_WIFI && dash_spectrum_ui_back()) return;
     select_tool(DASH_TOOL_NONE);
 }
 
@@ -1728,7 +1748,7 @@ static void rebuild(void)
 {
     bool cc_was_open = dash_cc_ui_is_open();
     ui.mi_unlock_id[0] = '\0';
-    sit_close();
+    dash_sit_notice_hide();
     knob_rebuild();
     lv_obj_t *old = ui.scr;
     if (ui.popup_timer) {
@@ -1753,11 +1773,14 @@ static void rebuild(void)
     ui.tv = NULL;
     build();
     if (dash_sign_ui_mode() != DASH_SIGN_OFF) dash_sign_ui_show(ui.scr, dash_sign_ui_mode());
+    if (dash_clock_ui_is_open()) dash_clock_ui_show(ui.scr);
     if (cc_was_open) cc_open(false);
     lv_screen_load(ui.scr);
     lv_obj_delete(blank);
     if (ui.have_last) {
         dash_ui_update(&ui.last, ui.last_now);
+    } else {
+        sit_sync();
     }
 }
 
@@ -2519,17 +2542,20 @@ static void popup_timeout(lv_timer_t *t)
         lv_obj_delete(ui.popup);
         ui.popup = NULL;
     }
+    sit_sync();
 }
 
 static void popup_clicked(lv_event_t *e)
 {
     popup_close();
+    sit_sync();
 }
 
 /* Bottom sheet, so Kiki's reaction above it stays visible. */
 static void popup_open_f(uint32_t color, const char *icon, const char *title, const char *body, uint32_t ms,
                          const lv_font_t *title_font)
 {
+    dash_sit_notice_hide(); /* keep the pending acknowledgement while the popup is visible */
     popup_close();
     lv_obj_t *p = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(p);
@@ -2597,109 +2623,55 @@ static void popup_open(uint32_t color, const char *icon, const char *title, cons
     popup_open_f(color, icon, title, body, ms, F.title);
 }
 
-/* Quiet desk reminder. The room and the small card share the same animation clock. */
-static void sit_close(void)
-{
-    if (!ui.sit.timer) return;
-    lv_timer_delete(ui.sit.timer);
-    ui.sit.timer = NULL;
-    if (ui.sit.card) lv_obj_delete(ui.sit.card);
-    ui.sit.card = NULL;
-    dash_pix_destroy(&ui.sit.cat);
-    lv_obj_delete(ui.sit.speech);
-    ui.sit.speech = NULL;
-    show(ui.bubble_text, true);
-    if (ui.sit.demo) {
-        lv_obj_set_style_text_font(ui.bubble_name, &lv_font_montserrat_12, 0);
-        set_text(ui.bubble_name, "Kiki");
-    }
-    dash_cat_stop_react(DASH_CAT_REACT_SIT);
-}
-
+/* The pending reminder belongs to the UI, independently of its current overlay. */
 static void sit_dismissed(lv_event_t *e)
 {
     (void)e;
-    sit_close();
+    ui.sit_pending = false;
+    dash_sit_notice_hide();
+    dash_cc_ui_hold_idle(false);
 }
 
-static void sit_open_card(void)
+static void sit_present(bool animate)
 {
-    const int size = DASH_SPR_W * 2;
-    lv_obj_t *c = box(lv_layer_top(), PAD, DASH_UI_H - DOTS_H - 88, INNER_W, 80, T_CARD);
-    lv_obj_set_style_radius(c, T_RADIUS, 0);
-    lv_obj_set_style_outline_width(c, 2, 0);
-    lv_obj_set_style_outline_color(c, hex(T_SHADOW), 0);
-    lv_obj_set_clickable(c, true);
-    lv_obj_add_event_cb(c, sit_dismissed, LV_EVENT_CLICKED, NULL);
-    bool have_cat = dash_pix_create(&ui.sit.cat, c, size, size);
-    if (have_cat) lv_obj_set_pos(ui.sit.cat.img, 6, 8);
-    int x = have_cat ? size + 12 : 12;
-    lv_obj_t *title = label(c, F.small, T_ACCENT, x, 9);
-    lv_label_set_text(title, ui.sit.demo ? dash_tr(S_SIT_DEMO) : "Kiki");
-    lv_obj_t *body = label_w(c, F.body, T_TEXT, x, 26, INNER_W - x - 8, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_style_text_line_space(body, -2, 0);
-    lv_label_set_text(body, dash_tr(S_SIT_TEXT));
-    ui.sit.card = c;
+    knob_page_leave();
+    dash_sit_notice_show(lv_obj_get_display(ui.scr), ui.sit_demo, animate, sit_dismissed);
 }
 
-static void sit_tick(lv_timer_t *timer)
+static void sit_sync(void)
 {
-    (void)timer;
-    uint32_t elapsed = tick_now() - ui.sit.started;
-    if (elapsed >= SIT_NOTICE_MS || dash_ui_alert_active() || dash_flight_ui_alert_pending()) {
-        sit_close();
-        return;
-    }
-    if (ui.page == DASH_PAGE_ROOM) {
-        if (ui.sit.card) show(ui.sit.card, false);
-        return;
-    }
-    if (!ui.sit.card) sit_open_card();
-    show(ui.sit.card, true);
-    int look = dash_cat_sit_look(elapsed);
-    if (ui.sit.cat.px && look != ui.sit.look) {
-        ui.sit.look = look;
-        dash_pix_clear(&ui.sit.cat, 0);
-        dash_cat_draw_look_into(&ui.sit.cat, look, 0, 0, 2);
-        dash_pix_commit(&ui.sit.cat);
+    if (!ui.sit_pending) return;
+    if (ui.popup || dash_ota_ui_active() || dash_cc_ui_focus() != DASH_FOCUS_OFF) {
+        dash_sit_notice_hide();
+    } else if (!dash_sit_notice_is_open()) {
+        sit_present(false);
     }
 }
 
 bool dash_ui_sit_ready(void)
 {
     /* Quiet and sleep defer it: still seated afterwards, the reminder comes then. */
-    return ui.scr && !ui.sit.timer && !dash_ui_alert_active() && !dash_flight_ui_alert_pending() &&
-           dash_cc_ui_focus() == DASH_FOCUS_OFF;
+    return ui.scr && !ui.sit_pending && !dash_ui_alert_active() && dash_cc_ui_focus() == DASH_FOCUS_OFF &&
+           !dash_flight_ui_alert_pending();
 }
 
 void dash_ui_show_sit(bool demo)
 {
     if (!dash_ui_sit_ready()) return;
-    ui.sit.timer = lv_timer_create(sit_tick, 50, NULL);
-    if (!ui.sit.timer) return;
-    ui.sit.demo = demo;
-    ui.sit.look = -1;
-    ui.sit.started = tick_now();
-    lv_obj_t *speech = label_w(lv_obj_get_parent(ui.bubble_text), F.body, T_TEXT, 50, 2,
-                               INNER_W - 58, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_style_text_line_space(speech, -2, 0);
-    lv_label_set_text(speech, dash_tr(S_SIT_TEXT));
-    ui.sit.speech = speech;
-    show(ui.bubble_text, false);
-    if (demo) {
-        lv_obj_set_style_text_font(ui.bubble_name, F.small, 0);
-        set_text(ui.bubble_name, dash_tr(S_SIT_DEMO));
-    }
-    dash_cat_react(DASH_CAT_REACT_SIT);
-    sit_tick(ui.sit.timer);
+    ui.sit_pending = true;
+    ui.sit_demo = demo;
+    dash_cc_ui_hold_idle(true);
+    sit_present(true);
 }
 
 /* ------------------------------------------------------------------ API */
 
 void dash_ui_create(lv_display_t *disp, dash_lang_t lang)
 {
-    sit_close();
+    dash_sit_notice_hide();
+    dash_cc_ui_hold_idle(false);
     dash_cc_ui_close(false);
+    dash_clock_ui_hide();
     if (ui.sleep_shield) lv_obj_delete(ui.sleep_shield);
     if (ui.sleep_timer) lv_timer_delete(ui.sleep_timer);
     action_close();
@@ -2734,7 +2706,7 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
     }
     ui.have_last = true;
     ui.last_now = now;
-    pomo_tick();
+    const bool focus_finished = pomo_tick();
     dash_freshness_t fresh = dash_freshness(st, now);
     update_top(st, now, fresh);
     update_home(st, now, fresh);
@@ -2750,11 +2722,14 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
     if (ui.tool == DASH_TOOL_MUSIC) dash_music_ui_update(&ui.last.music, now);
     dash_sign_ui_tick();
     dash_cc_ui_update(&ui.last, now);
+    dash_clock_ui_update(&ui.last, now, ui.night);
     dash_ota_ui_update(&st->ota);
+    if (focus_finished) play_ui_sfx(DASH_SFX_POMO_DONE);
+    sit_sync();
     if (dash_ota_ui_active()) {
         knob_cancel_clicks();
-        sit_close();
         dash_cc_ui_close(false);
+        dash_clock_ui_hide();
         action_close();
         /* An update outranks games and the status sign (and frees their memory). */
         if (ui.tool == DASH_TOOL_ARCADE || ui.tool == DASH_TOOL_SIGN || ui.tool == DASH_TOOL_MUSIC) {
@@ -2853,6 +2828,7 @@ static void focus_changed(dash_focus_t mode, bool by_hand)
     }
     if (ui.top_moon.img) show(ui.top_moon.img, mode != DASH_FOCUS_OFF);
     sleep_sync();
+    sit_sync();
 }
 
 /* What quiet and sleep let through. A notice that gets through lights a sleeping screen. */
@@ -2904,7 +2880,7 @@ void dash_ui_on_event(const dash_event_t *e)
     }
     dash_cat_react(r);
     bubble_say(buf, 8000);
-    if (ui.page != DASH_PAGE_ROOM && gate == NOTICE_SHOW) {
+    if (gate == NOTICE_SHOW && (ui.page != DASH_PAGE_ROOM || (ui.sit_pending && e->level == DASH_EVT_ERROR))) {
         uint32_t color = e->level == DASH_EVT_ERROR ? T_BAD : e->level == DASH_EVT_SUCCESS ? T_GOOD : T_INFO;
         const char *icon = e->level == DASH_EVT_ERROR     ? LV_SYMBOL_WARNING
                            : e->level == DASH_EVT_SUCCESS ? LV_SYMBOL_OK
@@ -2974,6 +2950,7 @@ void dash_ui_set_page(int page, bool anim)
         return;
     }
     dash_cc_ui_close(false); /* three knob clicks, a double tap: home means the room itself */
+    dash_clock_ui_hide();
     if (ui.page == page) select_tool(DASH_TOOL_NONE);
     else root_page_changed(page);
     lv_tileview_set_tile_by_index(ui.tv, (uint32_t)page, 0, anim ? LV_ANIM_ON : LV_ANIM_OFF);
@@ -2998,6 +2975,7 @@ int dash_ui_get_page(void)
 void dash_ui_open_tool(dash_tool_t tool)
 {
     if (!ui.tv || tool <= DASH_TOOL_NONE || tool >= DASH_TOOL_COUNT || dash_ota_ui_active()) return;
+    dash_clock_ui_hide();
     if (ui.page != DASH_PAGE_TOOLS) dash_ui_set_page(DASH_PAGE_TOOLS, false);
     select_tool(tool);
 }
@@ -3017,6 +2995,22 @@ void dash_ui_set_wifi_status(const dash_wifi_status_t *status)
 {
     ui.wifi_status = *status;
     if (ui.tool == DASH_TOOL_WIFI) dash_wifi_ui_update(&ui.wifi_status);
+}
+
+void dash_ui_open_spectrum(void)
+{
+    if (ui.tool == DASH_TOOL_WIFI && !dash_ota_ui_active()) dash_wifi_ui_open_spectrum(&ui.spectrum);
+}
+
+bool dash_ui_spectrum_active(void)
+{
+    return dash_spectrum_ui_is_open();
+}
+
+void dash_ui_set_spectrum(const dash_spectrum_t *spectrum)
+{
+    ui.spectrum = *spectrum;
+    dash_spectrum_ui_update(&ui.spectrum);
 }
 
 void dash_ui_set_pomo_cb(dash_ui_pomo_cb_t cb)
@@ -3406,7 +3400,10 @@ static void pet_turn(int steps, uint32_t at_ms)
     knob.pet_last = at_ms;
     if (knob.pet_runs >= 4) {
         knob.pet_runs = 0;
-        if (dash_cat_pet()) bubble_say(dash_tr(S_REACT_PET), 4000);
+        if (dash_cat_pet()) {
+            bubble_say(dash_tr(S_REACT_PET), 4000);
+            play_ui_sfx(DASH_SFX_PET);
+        }
     }
 }
 
@@ -3417,10 +3414,13 @@ static void knob_click(void)
         if (!dash_cc_ui_click()) dash_cc_ui_close(true); /* the focus list picks a row */
         return;
     }
+    if (dash_clock_ui_is_open()) {
+        dash_clock_ui_hide();
+        return;
+    }
     if (ui.page == DASH_PAGE_ROOM) {
         if (!ui.popup && !dash_flight_ui_scene_active() && dash_cat_reacting() == DASH_CAT_REACT_NONE) {
-            dash_cat_react(DASH_CAT_REACT_TOUCH);
-            touch_report();
+            cat_touch();
         }
         return;
     }
@@ -3435,6 +3435,7 @@ static void knob_click(void)
         else if (ui.tool == DASH_TOOL_ARCADE) dash_arcade_ui_click();
         else if (ui.tool == DASH_TOOL_SIGN) dash_sign_ui_click();
         else if (ui.tool == DASH_TOOL_MUSIC && dash_music_ui_click()) return; /* full screen in / out */
+        else if (ui.tool == DASH_TOOL_WIFI && dash_spectrum_ui_back()) return;
         else select_tool(DASH_TOOL_NONE);
         return;
     }
@@ -3494,7 +3495,7 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
     if (ui.scr) lv_display_trigger_activity(lv_obj_get_display(ui.scr)); /* keeps it lit */
     ui.wake_until = tick_now() + 30000; /* any knob use lights a dimmed night screen */
     if (ev != DASH_KNOB_TURN) knob.pet_runs = 0;
-    if (dash_ota_ui_active()) {
+    if (dash_ota_ui_active() || dash_sit_notice_is_open()) {
         knob.pet_runs = 0;
         return;
     }
@@ -3509,6 +3510,10 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
             dash_cc_ui_turn(steps, false); /* volume */
             break;
         }
+        if (dash_clock_ui_is_open()) {
+            dash_clock_ui_step(steps);
+            break;
+        }
         switch (ui.page) {
         case DASH_PAGE_ROOM: pet_turn(steps, at_ms); break;
         case DASH_PAGE_GITHUB: github_turn(steps); break;
@@ -3517,6 +3522,10 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
             else if (ui.tool == DASH_TOOL_HEALTH) dash_health_ui_step(steps);
             else if (ui.tool == DASH_TOOL_ARCADE) dash_arcade_ui_turn(steps);
             else if (ui.tool == DASH_TOOL_SIGN) dash_sign_ui_turn(steps);
+            else if (ui.tool == DASH_TOOL_WIFI) {
+                if (dash_spectrum_ui_is_open()) dash_spectrum_ui_turn(steps);
+                else dash_ui_open_spectrum();
+            }
             else if (ui.tool == DASH_TOOL_NONE) {
                 int count = DASH_TOOL_COUNT - DASH_TOOL_POMODORO;
                 int index = (int)ui.tool_focus - DASH_TOOL_POMODORO;
@@ -3533,7 +3542,7 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
     case DASH_KNOB_HOLD_TURN:
         knob_bri_commit();
         if (dash_cc_ui_is_open()) dash_cc_ui_turn(steps, true); /* brightness; paging would close it */
-        else dash_ui_step_page(steps);
+        else if (!dash_clock_ui_is_open()) dash_ui_step_page(steps);
         break;
     case DASH_KNOB_RELEASE:
         knob_bri_commit();
@@ -3619,7 +3628,8 @@ void dash_ui_sign_set(dash_sign_mode_t mode, const char *custom)
 
 void dash_ui_set_sfx_cb(dash_ui_sfx_cb_t cb)
 {
-    dash_arcade_ui_set_sfx_cb(cb);
+    sfx_cb = cb;
+    dash_arcade_ui_set_sfx_cb(cb ? play_ui_sfx : NULL);
 }
 
 void dash_ui_set_arcade_save_cb(dash_ui_arcade_save_cb_t cb)
@@ -3666,6 +3676,7 @@ void dash_ui_cc_show(bool open)
 {
     if (!open) dash_cc_ui_close(true);
     else if (!dash_cc_ui_is_open()) {
+        dash_clock_ui_hide();
         if (ui.tv && ui.page != DASH_PAGE_ROOM) dash_ui_set_page(DASH_PAGE_ROOM, false);
         else if (ui.tool != DASH_TOOL_NONE) select_tool(DASH_TOOL_NONE);
         cc_open(true);
@@ -3710,6 +3721,50 @@ bool dash_ui_set_sleep_window(int from_min, int to_min)
 bool dash_ui_screen_off(void)
 {
     return ui.sleep_shield && !lv_obj_is_hidden(ui.sleep_shield);
+}
+
+void dash_ui_set_clock_style_cb(dash_ui_clock_style_cb_t cb)
+{
+    dash_clock_ui_set_style_cb(cb);
+}
+
+void dash_ui_clock_style_restore(int style)
+{
+    dash_clock_ui_restore_style(style);
+}
+
+void dash_ui_clock_open(void)
+{
+    if (!ui.scr || dash_ota_ui_active()) return;
+    dash_cc_ui_close(false);
+    dash_sign_ui_show(NULL, DASH_SIGN_OFF);
+    if (ui.have_last) dash_clock_ui_update(&ui.last, ui.last_now, ui.night);
+    dash_clock_ui_show(ui.scr);
+}
+
+void dash_ui_clock_close(void)
+{
+    dash_clock_ui_hide();
+}
+
+bool dash_ui_clock_is_open(void)
+{
+    return dash_clock_ui_is_open();
+}
+
+void dash_ui_clock_set_style(int style)
+{
+    dash_clock_ui_set_style(style, false);
+}
+
+void dash_ui_clock_step(int delta)
+{
+    dash_clock_ui_step(delta);
+}
+
+int dash_ui_clock_get_style(void)
+{
+    return dash_clock_ui_style();
 }
 
 int dash_ui_wheel_set_custom(const char *csv)
@@ -3768,7 +3823,7 @@ void dash_ui_debug_cover(bool on)
 
 bool dash_ui_flight_held(void)
 {
-    return dash_cc_ui_is_open() || dash_cc_ui_focus() != DASH_FOCUS_OFF;
+    return ui.sit_pending || dash_cc_ui_is_open() || dash_clock_ui_is_open() || dash_cc_ui_focus() != DASH_FOCUS_OFF;
 }
 
 bool dash_ui_alert_active(void)
