@@ -52,6 +52,9 @@ CPU_HIST = 60               # one sample per minute, last hour
 CONTRIB_DAYS = 105          # 15 weeks for the heatmap
 ONLINE_WINDOW_S = 90
 MAX_BODY = 16 * 1024
+# The board polls every 10-30 s over one kept-alive TLS connection; only its
+# authenticated requests may keep a connection (and a server thread) waiting this long.
+KEEPALIVE_IDLE_S = 65
 CN_TZ = datetime.timezone(datetime.timedelta(hours=8))  # Kiki's days follow China time
 LEDGER_DAYS = 7
 GITHUB_RUNS = 5
@@ -1549,13 +1552,45 @@ def make_handler(hub, device_token, agent_tokens):
         server_version = "esp-dash"
         sys_version = ""
         timeout = 10
+        # HTTP/1.1 so the board can reuse one TLS connection instead of a ~1 s
+        # handshake per poll. send_response() closes every other connection.
+        protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *a):
             pass
 
+        def parse_request(self):
+            self.device = False     # set by is_device()
+            self.body_read = False  # the request body was consumed
+            return super().parse_request()
+
         def bearer(self):
             h = self.headers.get("Authorization", "")
             return h[7:].strip() if h.startswith("Bearer ") else ""
+
+        def is_device(self):
+            self.device = hmac.compare_digest(self.bearer().encode(), device_token.encode())
+            return self.device
+
+        def keep_alive(self):
+            """Only the board's own requests stay open, and only when nothing of
+            the request is left unread on the socket."""
+            if self.close_connection or self.request_version != "HTTP/1.1" or not getattr(self, "device", False):
+                return False
+            if self.headers.get("Transfer-Encoding"):
+                return False
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                return False
+            return length == 0 or self.body_read
+
+        def send_response(self, code, message=None):
+            super().send_response(code, message)
+            if self.keep_alive():
+                self.connection.settimeout(KEEPALIVE_IDLE_S)
+            else:
+                self.send_header("Connection", "close")  # also sets close_connection
 
         def send_json(self, code, obj):
             body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
@@ -1575,7 +1610,7 @@ def make_handler(hub, device_token, agent_tokens):
             if path.path.startswith("/api/device/music/track/"):
                 return self.music_track(path.path.removeprefix("/api/device/music/track/"))
             if path.path == "/api/device/music/library":
-                if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+                if not self.is_device():
                     return self.send_json(401, {"error": "unauthorized"})
                 music = getattr(hub, "music", None)
                 return self.send_json(200, music.device_json() if music else {"v": 1, "tracks": []})
@@ -1588,7 +1623,7 @@ def make_handler(hub, device_token, agent_tokens):
             if not (is_calendar or is_actions) and self.path not in (
                     "/api/device/status", "/api/device/flights", "/api/device/diagnostics"):
                 return self.send_json(404, {"error": "not found"})
-            if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+            if not self.is_device():
                 return self.send_json(401, {"error": "unauthorized"})
             if self.path == "/api/device/diagnostics":
                 return self.send_json(200, dict(getattr(hub, "device_diagnostics", {})))
@@ -1636,7 +1671,9 @@ def make_handler(hub, device_token, agent_tokens):
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= MAX_BODY:
                     raise ValueError
-                payload = json.loads(self.rfile.read(length))
+                raw = self.rfile.read(length)
+                self.body_read = len(raw) == length
+                payload = json.loads(raw)
                 return payload if isinstance(payload, dict) else None
             except (ValueError, json.JSONDecodeError):
                 return None
@@ -1645,7 +1682,7 @@ def make_handler(hub, device_token, agent_tokens):
             stores = {"/api/device/ota/": hub.ota, "/api/device/ext-ota/": hub.ext_ota}
             store = next((v for k, v in stores.items() if self.path in (k + "check", k + "report")), None)
             if store is not None:
-                if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+                if not self.is_device():
                     return self.send_json(401, {"error": "unauthorized"})
                 body = self.read_body()
                 try:
@@ -1677,7 +1714,7 @@ def make_handler(hub, device_token, agent_tokens):
             self.send_json(200, {"ok": True})
 
         def ota_image(self, path, store, prefix):
-            if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+            if not self.is_device():
                 return self.send_json(401, {"error": "unauthorized"})
             name = path.removeprefix(prefix)
             digest = name[:-4] if name.endswith(".bin") else ""
@@ -1698,10 +1735,10 @@ def make_handler(hub, device_token, agent_tokens):
                     while chunk := f.read(32768):
                         self.wfile.write(chunk)
                 except (OSError, ssl.SSLError):
-                    pass  # an interrupted download never changes the running device slot
+                    self.close_connection = True  # an interrupted download never changes the running device slot
 
         def cover_image(self, cid):
-            if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+            if not self.is_device():
                 return self.send_json(401, {"error": "unauthorized"})
             covers = getattr(hub, "covers", None)
             data = covers.get(cid) if covers else None
@@ -1718,10 +1755,10 @@ def make_handler(hub, device_token, agent_tokens):
             try:
                 self.wfile.write(data)
             except (OSError, ssl.SSLError):
-                pass  # the board retries
+                self.close_connection = True  # the board retries
 
         def music_track(self, tid):
-            if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+            if not self.is_device():
                 return self.send_json(401, {"error": "unauthorized"})
             music = getattr(hub, "music", None)
             found = music.track_file(tid) if music else None
@@ -1742,7 +1779,7 @@ def make_handler(hub, device_token, agent_tokens):
                     while chunk := f.read(32768):
                         self.wfile.write(chunk)
                 except (OSError, ssl.SSLError):
-                    pass  # the board stops or retries; a song is never half-installed anywhere
+                    self.close_connection = True  # the board stops or retries; a song is never half-installed anywhere
 
         def cover_upload(self):
             covers = getattr(hub, "covers", None)
@@ -1758,6 +1795,7 @@ def make_handler(hub, device_token, agent_tokens):
                 self.close_connection = True  # never read an unexpected body
                 return self.send_json(413 if length > COVER_BYTES else 400, {"error": "cover must be 200x200 RGB565"})
             data = self.rfile.read(length)
+            self.body_read = len(data) == length
             try:
                 cid = covers.put(data)
             except ValueError:
@@ -1765,7 +1803,7 @@ def make_handler(hub, device_token, agent_tokens):
             self.send_json(200, {"id": cid})
 
         def mi_control(self):
-            if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+            if not self.is_device():
                 return self.send_json(401, {"error": "unauthorized"})
             if not hub.mihome:
                 return self.send_json(404, {"error": "mihome not configured"})

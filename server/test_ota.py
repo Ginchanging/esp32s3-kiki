@@ -108,6 +108,24 @@ class StoreTest(unittest.TestCase):
         self.report(job, "succeeded", new)
         self.assertEqual(self.store.status()["job"]["stage"], "succeeded")
 
+    def test_routine_checks_do_not_rewrite_state(self):
+        saves = []
+        save = self.store.save
+        self.store.save = lambda state: (saves.append(1), save(state))
+        self.store.check(self.device)  # same device, seen moments ago: nothing to write
+        self.assertEqual(saves, [])
+        self.store.check({**self.device, "slot": "ota_1"})  # the device changed
+        self.assertEqual(len(saves), 1)
+        state = self.store.state()
+        state["devices"][self.device["device"]]["seen"] -= 601
+        save(state)
+        self.store.check({**self.device, "slot": "ota_1"})  # "seen" is due again
+        self.assertEqual(len(saves), 2)
+        job = self.publish()
+        self.store.check({**self.device, "slot": "ota_1"})  # a new job becomes pending
+        self.assertEqual(len(saves), 3)
+        self.assertEqual(self.store.status()["job"]["job_id"], job["job_id"])
+
     def test_same_image_is_noop(self):
         self.publish()
         self.assertIsNone(self.store.check({**self.device, "elf_sha256": "1" * 64})["update"])

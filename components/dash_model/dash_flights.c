@@ -55,39 +55,43 @@ bool dash_flights_parse(dash_flights_t *st, const char *json, size_t len)
         cJSON_Delete(root);
         return false;
     }
-    static dash_flights_t next; /* avoid a 3 KiB temporary on the firmware fetch stack */
-    memset(&next, 0, sizeof(next));
-    next.have = true;
-    next.configured = cJSON_IsTrue(configured);
-    next.ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok"));
+    /* Not on the firmware fetch stack (3 KiB), and not static: the fetch task parses
+     * outside the state mutex while DEMO may parse a fixture. PSRAM on the board. */
+    dash_flights_t *next = cJSON_malloc(sizeof(*next));
+    if (!next) { cJSON_Delete(root); return false; }
+    memset(next, 0, sizeof(*next));
+    next->have = true;
+    next->configured = cJSON_IsTrue(configured);
+    next->ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok"));
     double ts = number(o, "fetched_at", 0);
-    if (ts < 0 || ts > 4102444800.0) { cJSON_Delete(root); return false; }
-    next.fetched_at = (int64_t)ts;
+    if (ts < 0 || ts > 4102444800.0) { cJSON_Delete(root); cJSON_free(next); return false; }
+    next->fetched_at = (int64_t)ts;
     double radius = number(o, "radius_m", 20000), alert = number(o, "alert_radius_m", 3000);
     if (radius < 1000 || radius > 100000 || alert < 1000 || alert > radius) {
-        cJSON_Delete(root); return false;
+        cJSON_Delete(root); cJSON_free(next); return false;
     }
-    next.radius_m = (int32_t)radius;
-    next.alert_radius_m = (int32_t)alert;
-    string(o, "place", next.place, sizeof(next.place));
+    next->radius_m = (int32_t)radius;
+    next->alert_radius_m = (int32_t)alert;
+    string(o, "place", next->place, sizeof(next->place));
     const cJSON *v;
-    if (next.configured) {
+    if (next->configured) {
         cJSON_ArrayForEach(v, cJSON_GetObjectItemCaseSensitive(o, "aircraft")) {
-            if (next.count == DASH_MAX_FLIGHTS) break;
-            if (parse_aircraft(v, &next.aircraft[next.count])) ++next.count;
+            if (next->count == DASH_MAX_FLIGHTS) break;
+            if (parse_aircraft(v, &next->aircraft[next->count])) ++next->count;
         }
         cJSON_ArrayForEach(v, cJSON_GetObjectItemCaseSensitive(o, "events")) {
-            if (next.event_count == DASH_MAX_FLYOVERS) break;
-            dash_flyover_t *e = &next.events[next.event_count];
+            if (next->event_count == DASH_MAX_FLYOVERS) break;
+            dash_flyover_t *e = &next->events[next->event_count];
             double id = number(v, "id", 0), at = number(v, "at", 0);
             if (id <= 0 || id > 9007199254740991.0 || at <= 0 || at > 4102444800.0 ||
                 !parse_aircraft(cJSON_GetObjectItemCaseSensitive(v, "flight"), &e->flight)) continue;
             e->id = (int64_t)id;
             e->at = (int64_t)at;
-            ++next.event_count;
+            ++next->event_count;
         }
     }
-    *st = next;
+    *st = *next;
+    cJSON_free(next);
     cJSON_Delete(root);
     return true;
 }

@@ -255,6 +255,7 @@ static void download(const char *token, const char *digest, const char *target_e
     esp_http_client_config_t cfg = {.url = url, .cert_pem = hub_pem_start,
         .common_name = DASH_HUB_CN, .timeout_ms = 15000, .buffer_size = 2048,
         .disable_auto_redirect = true};
+    app_hub_close(); /* the image download gets the internal heap the kept connection held */
     client = esp_http_client_init(&cfg);
     if (!client) { error = "memory"; goto done; }
     snprintf(auth, sizeof(auth), "Bearer %s", token);
@@ -401,6 +402,7 @@ void app_ota_poll(const char *token, char *scratch, int capacity)
     app_unlock(can_download);
     if (!can_download) { cJSON_Delete(root); next_check = now + 5000; return; }
     app_player_request(DASH_PLAYER_STOP, -1);
+    if (!app_player_wait_stream_end(2000)) printf("dash: ota: a record is still streaming\n");
     char digest_copy[65], elf_copy[65];
     memcpy(digest_copy, digest, 65);
     memcpy(elf_copy, elf, 65);

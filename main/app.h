@@ -19,6 +19,16 @@ dash_state_t *app_lock(void); /* returns the state; call app_unlock() soon after
 void app_unlock(bool changed);
 bool app_take_dirty(void);
 
+/* Diagnostic counters (app_perf.c): hub requests and new TLS connections from the
+ * fetch task, and the longest state-mutex hold. The UI task prints a one-minute
+ * "dash: perf" window; DASH prints the totals since boot. */
+void app_perf_hub_connect(void);
+void app_perf_hub_retry(void); /* a kept connection was found closed; sent again */
+void app_perf_hub_done(uint32_t ms, bool ok);
+void app_perf_lock_held(uint32_t us);
+void app_perf_print_window(void);
+void app_perf_print_status(const char *prefix);
+
 /* For non-DMA allocations. Use heap_caps_free() to release them. */
 void *app_malloc_prefer_psram(size_t size);
 
@@ -78,7 +88,8 @@ bool app_touch_get(int *x, int *y, bool *pressed); /* true if more are queued */
 /* Mi Home control (tap on the 米家 page or the MI serial command), sent by the fetch task.
  * on = 0/1 or -1 to keep; bri = 1..100 or -1 to keep. Requests older than 15 s are dropped. */
 void app_request_mi(const char *dev, int on, int bri);
-bool app_take_mi_request(char *dev, size_t n, int *on, int *bri);
+/* wait_ms: how long the request queued before the fetch task took it. */
+bool app_take_mi_request(char *dev, size_t n, int *on, int *bri, int *wait_ms);
 
 void app_request_calendar(int32_t day, uint16_t offset);
 /* Always returns the latest query; true means an immediate request is pending. */
@@ -130,6 +141,14 @@ bool app_cmd_handle(char *line); /* extra "@sysu" serial commands */
 void ui_task(void *arg);
 void fetch_task(void *arg);
 /* The fetch task owns all HTTP requests, including OTA streaming. */
+/* Receive buffer for HTTPS clients that live long (the kept hub connection, a
+ * record's download): above CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL, so it lands in
+ * PSRAM instead of the scarce internal heap. */
+#define DASH_HTTP_RX_BUF 4608
+/* Fetch task: frees the kept hub connection (~4 KiB of internal heap) before an OTA image download. */
+void app_hub_close(void);
+/* Any task: the fetch task has a request to send now (instead of at its next 500 ms idle tick). */
+void app_fetch_wake(void);
 int app_hub_json(const char *url, const char *token, const char *post, char *out, int cap, int *len);
 void app_ota_init(void);
 void app_ota_poll(const char *token, char *scratch, int capacity);
@@ -197,6 +216,8 @@ void app_ext_wake(void); /* run the extension task's loop now */
 /* Kiki's records (app_player.c). track is the library index for DASH_PLAYER_PLAY. Any task. */
 void app_player_request(dash_player_action_t action, int track);
 void app_player_fetch(const char *token, char *scratch, int capacity); /* fetch task */
+/* After a STOP: wait until the records task has let go of the song (OTA needs the link). */
+bool app_player_wait_stream_end(int timeout_ms);
 /* Extension task: cycle = its regular 200 ms pass; linked = on the hotspot with a gateway;
  * sensor_ok = KEX1 polls answered recently. */
 void app_player_ext_tick(bool cycle, bool linked, bool sensor_ok);

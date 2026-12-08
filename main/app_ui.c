@@ -675,6 +675,7 @@ void ui_task(void *arg)
                    (unsigned)busy_total, (unsigned)(mirror_bytes / 1024),
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                    (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+            app_perf_print_window();
             flushes = flush_px = busy_max = busy_total = mirror_bytes = 0;
             next_stats = now_ms + 60000;
         }
