@@ -14,14 +14,14 @@ static const slot_t weekday[] = {
     {M(0, 0), DASH_ACT_SLEEP},     {M(7, 0), DASH_ACT_EXERCISE}, {M(7, 40), DASH_ACT_BREAKFAST},
     {M(8, 30), DASH_ACT_CLASS},    {M(11, 50), DASH_ACT_LUNCH},  {M(13, 0), DASH_ACT_NAP},
     {M(14, 0), DASH_ACT_CODE},     {M(17, 40), DASH_ACT_DINNER}, {M(18, 40), DASH_ACT_FREE},
-    {M(22, 50), DASH_ACT_WASH},    {M(23, 30), DASH_ACT_SLEEP},
+    {M(23, 30), DASH_ACT_SLEEP},
 };
 
 static const slot_t weekend[] = {
     {M(0, 0), DASH_ACT_SLEEP},     {M(9, 0), DASH_ACT_EXERCISE}, {M(9, 30), DASH_ACT_BREAKFAST},
     {M(10, 10), DASH_ACT_FREE},    {M(11, 50), DASH_ACT_LUNCH},  {M(13, 0), DASH_ACT_NAP},
     {M(14, 0), DASH_ACT_SUNBATHE}, {M(16, 0), DASH_ACT_CODE},    {M(17, 40), DASH_ACT_DINNER},
-    {M(18, 40), DASH_ACT_FREE},    {M(22, 50), DASH_ACT_WASH},   {M(23, 30), DASH_ACT_SLEEP},
+    {M(18, 40), DASH_ACT_FREE},    {M(23, 30), DASH_ACT_SLEEP},
 };
 
 static void local_tm(int64_t utc, struct tm *out)

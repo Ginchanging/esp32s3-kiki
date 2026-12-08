@@ -40,8 +40,6 @@ static const anim_t act_anim[DASH_ACT_COUNT] = {
     [DASH_ACT_DINNER] = ANIM(true, true, {DASH_LOOK_DINNER, 400}, {DASH_LOOK_MILK_2, 400}),
     [DASH_ACT_FREE] = ANIM(true, true, {DASH_LOOK_IDLE, 16000}, {DASH_LOOK_BLINK, 150},
                            {DASH_LOOK_IDLE, 4000}, {DASH_LOOK_TAIL, 850}, {DASH_LOOK_IDLE, 4000}),
-    [DASH_ACT_WASH] = ANIM(true, true, {DASH_LOOK_WASH, 420}, {DASH_LOOK_WASH_2, 420}, {DASH_LOOK_WASH, 420},
-                           {DASH_LOOK_YAWN, 1200}),
     [DASH_ACT_SUNBATHE] = ANIM(false, true, {DASH_LOOK_SUNBATHE, 1300}, {DASH_LOOK_SUN_2, 1300}),
 };
 
@@ -59,8 +57,6 @@ static const anim_t idle_anim[DASH_IDLE_COUNT] = {
                            {DASH_LOOK_REST, 2100}, {DASH_LOOK_REST_2, 1100},
                            {DASH_LOOK_REST, 2100}, {DASH_LOOK_REST_2, 1100},
                            {DASH_LOOK_REST, 2100}, {DASH_LOOK_REST_BLINK, 150}),
-    [DASH_IDLE_GROOM] = ANIM(true, true, {DASH_LOOK_WASH_2, 650}, {DASH_LOOK_WASH, 250},
-                             {DASH_LOOK_WASH_2, 650}, {DASH_LOOK_WASH, 250}, {DASH_LOOK_WASH_2, 900}),
     [DASH_IDLE_YAWN] = ANIM(true, true, {DASH_LOOK_YAWN, 1400}, {DASH_LOOK_DROWSY, 1200}),
     [DASH_IDLE_YARN] = ANIM(true, true, {DASH_LOOK_YARN, 550}, {DASH_LOOK_YARN_2, 650},
                             {DASH_LOOK_YARN, 900}),
@@ -146,7 +142,6 @@ static void compose(int look, dash_cat_mood_t mood)
      * them to each pose's head before replacing its own face layer. */
     for (int i = 0; i < L->n; ++i) {
         int id = L->layer[i];
-        if (id == DASH_SPR_BODY_WASH) face_dy = 2*SCALE;
         if (id == DASH_SPR_BODY_WINDOW || id == DASH_SPR_BODY_WINDOW_B) face_dx = -2*SCALE;
         if (id == DASH_SPR_BODY_REST || id == DASH_SPR_BODY_REST_B) { /* loaf head = seated + (-4, +5) */
             face_dx = -4*SCALE;

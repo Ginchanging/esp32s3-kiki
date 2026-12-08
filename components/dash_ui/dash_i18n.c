@@ -130,7 +130,6 @@ static const char *const table[S_COUNT][2] = {
     [S_IDLE_SIT] = {"Just daydreaming~", "坐着发会儿呆～"},
     [S_IDLE_WINDOW] = {"Looking outside~", "看看窗外～"},
     [S_IDLE_LIE] = {"Resting my paws~", "趴一会儿，歇歇爪～"},
-    [S_IDLE_GROOM] = {"Tidying my paws~", "舔舔爪，理理毛～"},
     [S_IDLE_YAWN] = {"A tiny yawn~", "打个小哈欠～"},
     [S_IDLE_YARN] = {"A little yarn break~", "拨两下毛线球～"},
     [S_ACT_SUNBATHE] = {"Sunbathing on the sill", "在窗台晒太阳～"},
@@ -144,7 +143,6 @@ static const char *const table[S_COUNT][2] = {
     [S_ACTN_CODE] = {"coding", "写代码"},
     [S_ACTN_DINNER] = {"dinner", "晚饭"},
     [S_ACTN_FREE] = {"free time", "自由时间"},
-    [S_ACTN_WASH] = {"wash up", "洗漱"},
     [S_ACTN_SUNBATHE] = {"sunbathe", "晒太阳"},
 
     [S_MOOD_WORRIED_FMT] = {"CI failed: %s", "CI 挂了：%s"},

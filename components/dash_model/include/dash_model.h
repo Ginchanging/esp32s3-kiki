@@ -289,7 +289,6 @@ typedef enum {
     DASH_ACT_CODE,
     DASH_ACT_DINNER,
     DASH_ACT_FREE,
-    DASH_ACT_WASH,
     DASH_ACT_SUNBATHE,
     DASH_ACT_COUNT
 } dash_activity_t;
