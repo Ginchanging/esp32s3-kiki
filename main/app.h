@@ -149,6 +149,7 @@ void fetch_task(void *arg);
 void app_hub_close(void);
 /* Any task: the fetch task has a request to send now (instead of at its next 500 ms idle tick). */
 void app_fetch_wake(void);
+unsigned app_fetch_stack_free(void); /* the fetch task's lowest free stack so far, bytes */
 int app_hub_json(const char *url, const char *token, const char *post, char *out, int cap, int *len);
 void app_ota_init(void);
 void app_ota_poll(const char *token, char *scratch, int capacity);
@@ -171,7 +172,7 @@ bool app_ext_ota_active(void);
 void app_ext_ota_poll(const char *token, char *scratch, int capacity); /* fetch task */
 void app_ext_ota_fill_status(dash_wifi_status_t *out);
 void app_ext_ota_print_status(const char *prefix);
-void muse_task(void *arg);
+void app_muse_poll(void); /* fetch task, every pass while online: Bemfa MQTT start/restart */
 void led_task(void *arg);
 void knob_task(void *arg);
 void sensor_task(void *arg);

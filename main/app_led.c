@@ -156,7 +156,6 @@ void led_task(void *arg)
     led_init((int)gpio);
     printf("dash: led gpio=%u\n", (unsigned)gpio);
 
-    static dash_state_t local;
     uint32_t last_rgb = 0xFFFFFFFF;
     uint32_t mirrored_rgb = 0xFFFFFFFF; /* last colour sent to the mirror window */
     for (;;) {
@@ -169,14 +168,15 @@ void led_task(void *arg)
             printf("dash: led gpio=%u\n", (unsigned)gpio);
         }
         int64_t now_ms = esp_timer_get_time() / 1000;
-        dash_led_timers_t timers;
-        dash_state_t *st = app_lock();
-        local = *st;
-        timers = *app_led_timers_locked();
+        /* Decide the pattern under the mutex, from the few fields it reads, instead
+         * of copying the whole 10 KiB state into internal RAM 20 times a second. */
+        const dash_state_t *st = app_lock();
+        const dash_led_timers_t timers = *app_led_timers_locked();
+        const dash_led_pattern_t p = dash_led_pattern(st, &timers, time(NULL), now_ms);
+        const uint8_t pomo_percent = st->pomo_percent;
         app_unlock(false);
-        dash_led_pattern_t p = dash_led_pattern(&local, &timers, time(NULL), now_ms);
         uint8_t r, g, b;
-        dash_led_color_ex(p, &timers, now_ms, local.pomo_percent, &r, &g, &b);
+        dash_led_color_ex(p, &timers, now_ms, pomo_percent, &r, &g, &b);
         uint32_t rgb = (uint32_t)r << 16 | (uint32_t)g << 8 | b;
         if (rgb != last_rgb) {
             led_write(r, g, b);

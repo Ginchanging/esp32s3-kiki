@@ -186,6 +186,8 @@ def show_message(line):
         print(f"[AI 推送] {decode_hex(fields['text'])}", flush=True)
     elif label == "dash":
         show_dash(fields)
+    elif label == "stack" and "fetch_free" in fields:
+        print(f"  任务栈 · fetch 最少剩余 {fields['fetch_free']} 字节", flush=True)
     elif label == "perf" and "hub_req" in fields:
         req = int(fields.get("hub_req", 0))
         print(f"  性能（开机以来）· Hub 请求 {req} 次，新建连接 {fields.get('hub_conn')} 次，"

@@ -2,8 +2,9 @@
  * ESP32-S3 desk dashboard.
  *   campus task : campus Wi-Fi (PEAP) + "@sysu" serial commands (components/campus_net)
  *   ui task     : LVGL dashboard (components/dash_ui) on the ILI9341 (app_lcd.c)
- *   fetch task  : hub JSON over HTTPS (GitHub Actions + 3 servers)
- *   muse task   : Muse alerts over Bemfa MQTT
+ *   fetch task  : hub JSON over HTTPS (GitHub Actions + 3 servers); starts Bemfa MQTT
+ *                 (Muse/agent/iPhone alerts, app_muse.c), whose client runs its own task
+ *   records     : a record's download to the extension (app_player.c), created on first use
  *   led task    : status LED
  *   knob task   : EC11 rotary knob (pages, lamp, pomodoro)
  *   sensor task : SHT3x temperature/humidity on a separate I2C bus (GPIO13/14)
@@ -100,13 +101,12 @@ void app_main(void)
      * "ui stack low" log line. */
     xTaskCreatePinnedToCore(ui_task, "ui", 12288, NULL, 4, NULL, 1);
     xTaskCreatePinnedToCore(fetch_task, "fetch", 8192, NULL, 3, NULL, 0);
-    xTaskCreatePinnedToCore(muse_task, "muse", 4096, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(led_task, "led", 3072, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(knob_task, "knob", 3072, NULL, 3, NULL, 1);
     xTaskCreatePinnedToCore(sensor_task, "sensor", 3072, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(sit_task, "sit", 3072, NULL, 2, NULL, 1);
     /* 5 KiB: hotspot alerts and KEXI polls run here besides the signed Wi-Fi exchanges.
-     * Above fetch/muse: their TLS handshakes run software ECC on this core for hundreds
+     * Above fetch and MQTT: their TLS handshakes run software ECC on this core for hundreds
      * of ms, which otherwise left extension replies unread past the 250 ms poll limit
      * and overflowed its 8-sample radar history. The task is short work plus 200 ms sleeps. */
     xTaskCreatePinnedToCore(app_ext_task, "extension", 5120, NULL, 4, NULL, 0);

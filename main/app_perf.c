@@ -102,4 +102,5 @@ void app_perf_print_status(const char *prefix)
     char head[32];
     snprintf(head, sizeof(head), "%sperf ", prefix);
     print(head, &copy);
+    printf("%sstack fetch_free=%u\n", prefix, app_fetch_stack_free());
 }

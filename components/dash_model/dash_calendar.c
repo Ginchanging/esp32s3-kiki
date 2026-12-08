@@ -26,26 +26,31 @@ bool dash_calendar_parse(dash_calendar_t *out, const char *json, size_t len)
     cJSON *root = cJSON_ParseWithLength(json, len);
     const cJSON *o = cJSON_GetObjectItemCaseSensitive(root, "calendar");
     if (!o) o = root;
-    static dash_calendar_t next; /* firmware fetch stack stays small */
-    memset(&next, 0, sizeof(next));
+    /* Not on the firmware fetch stack, and not static (internal RAM): PSRAM on the board. */
+    dash_calendar_t *next = cJSON_malloc(sizeof(*next));
+    if (!next) {
+        cJSON_Delete(root);
+        return false;
+    }
+    memset(next, 0, sizeof(*next));
     int64_t n;
     const cJSON *configured = cJSON_GetObjectItemCaseSensitive(o, "configured");
     const cJSON *ok = cJSON_GetObjectItemCaseSensitive(o, "ok");
     const cJSON *error = cJSON_GetObjectItemCaseSensitive(o, "error");
     bool valid = cJSON_IsObject(o) && integer(o, "schema", 1, 1, &n) &&
         cJSON_IsBool(configured) && cJSON_IsBool(ok) && (!error || cJSON_IsBool(error));
-    next.configured = cJSON_IsTrue(configured);
-    next.ok = cJSON_IsTrue(ok);
-    next.error = cJSON_IsTrue(error);
-    if (!valid || !integer(o, "fetched_at", 0, 4102444800LL, &next.fetched_at) ||
+    next->configured = cJSON_IsTrue(configured);
+    next->ok = cJSON_IsTrue(ok);
+    next->error = cJSON_IsTrue(error);
+    if (!valid || !integer(o, "fetched_at", 0, 4102444800LL, &next->fetched_at) ||
         !integer(o, "week_start", 0, 47481, &n)) goto bad;
-    next.week_start = (int32_t)n;
-    if (!integer(o, "day", next.week_start, next.week_start+6, &n)) goto bad;
-    next.day = (int32_t)n;
+    next->week_start = (int32_t)n;
+    if (!integer(o, "day", next->week_start, next->week_start+6, &n)) goto bad;
+    next->day = (int32_t)n;
     if (!integer(o, "offset", 0, DASH_CALENDAR_MAX_EVENTS, &n) || n % DASH_CALENDAR_BATCH) goto bad;
-    next.offset = (uint16_t)n;
+    next->offset = (uint16_t)n;
     if (!integer(o, "total", 0, DASH_CALENDAR_MAX_EVENTS, &n)) goto bad;
-    next.total = (uint16_t)n;
+    next->total = (uint16_t)n;
     const cJSON *counts = cJSON_GetObjectItemCaseSensitive(o, "counts");
     const cJSON *events = cJSON_GetObjectItemCaseSensitive(o, "events");
     if (!cJSON_IsArray(counts) || cJSON_GetArraySize(counts) != 7 || !cJSON_IsArray(events) ||
@@ -54,11 +59,11 @@ bool dash_calendar_parse(dash_calendar_t *out, const char *json, size_t len)
         const cJSON *v = cJSON_GetArrayItem(counts, i);
         if (!cJSON_IsNumber(v) || v->valuedouble < 0 || v->valuedouble > DASH_CALENDAR_MAX_EVENTS ||
             floor(v->valuedouble) != v->valuedouble) goto bad;
-        next.counts[i] = (uint16_t)v->valuedouble;
+        next->counts[i] = (uint16_t)v->valuedouble;
     }
     const cJSON *v;
     cJSON_ArrayForEach(v, events) {
-        dash_calendar_event_t *e = &next.events[next.count++];
+        dash_calendar_event_t *e = &next->events[next->count++];
         const cJSON *all_day = cJSON_GetObjectItemCaseSensitive(v, "all_day");
         if (!cJSON_IsObject(v) || !cJSON_IsBool(all_day) ||
             !integer(v, "start", 1, 4102444800LL, &e->start) ||
@@ -66,19 +71,21 @@ bool dash_calendar_parse(dash_calendar_t *out, const char *json, size_t len)
             !text(v, "title", e->title, sizeof(e->title)) ||
             !text(v, "calendar", e->calendar, sizeof(e->calendar))) goto bad;
         e->all_day = cJSON_IsTrue(all_day);
-        int64_t lo = (int64_t)next.day*86400-DASH_TZ_OFFSET_S;
+        int64_t lo = (int64_t)next->day*86400-DASH_TZ_OFFSET_S;
         if (e->start >= lo+86400 || e->end <= lo) goto bad;
         if (e->all_day && ((e->start+DASH_TZ_OFFSET_S)%86400 || (e->end+DASH_TZ_OFFSET_S)%86400)) goto bad;
     }
-    if (next.count > next.total || (next.count && next.offset+next.count > next.total) ||
-        next.counts[next.day-next.week_start] != next.total ||
-        (!next.configured && (next.count || next.total || next.ok)) ||
-        (next.ok && (!next.fetched_at || next.error))) goto bad;
-    next.have = true;
-    *out = next;
+    if (next->count > next->total || (next->count && next->offset+next->count > next->total) ||
+        next->counts[next->day-next->week_start] != next->total ||
+        (!next->configured && (next->count || next->total || next->ok)) ||
+        (next->ok && (!next->fetched_at || next->error))) goto bad;
+    next->have = true;
+    *out = *next;
+    cJSON_free(next);
     cJSON_Delete(root);
     return true;
 bad:
+    cJSON_free(next);
     cJSON_Delete(root);
     return false;
 }
