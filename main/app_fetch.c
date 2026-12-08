@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "psa/crypto.h"
+#include "sdkconfig.h"
 
 extern const char hub_pem_start[] asm("_binary_hub_pem_start");
 
@@ -49,8 +50,13 @@ static esp_err_t hub_event(esp_http_client_event_t *ev)
     return ESP_OK;
 }
 
-/* Frees the connection while offline: its socket is dead by then anyway. */
-static void hub_drop(void)
+#if CONFIG_SPIRAM_USE_MALLOC
+_Static_assert(DASH_HTTP_RX_BUF > CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL, "receive buffer must go to PSRAM");
+#endif
+
+/* Offline (its socket is dead by then anyway) and before an OTA image download.
+ * The TLS handle (~2.9 KiB) is internal heap; the receive buffer is PSRAM. */
+void app_hub_close(void)
 {
     if (hub) esp_http_client_cleanup(hub);
     hub = NULL;
@@ -105,7 +111,7 @@ int app_hub_json(const char *url, const char *token, const char *post, char *out
             .cert_pem = hub_pem_start,
             .common_name = DASH_HUB_CN,
             .timeout_ms = timeout_ms,
-            .buffer_size = 2048,
+            .buffer_size = DASH_HTTP_RX_BUF,
             .disable_auto_redirect = true,
             .event_handler = hub_event,
         };
@@ -322,7 +328,7 @@ void fetch_task(void *arg)
     for (;;) {
         app_boot_count(); /* offline too: a board that brownout-loops never reaches the hub */
         if (!campus_net_wait_online(500)) {
-            hub_drop();
+            app_hub_close();
             fetch_action_detail(NULL);
             continue;
         }

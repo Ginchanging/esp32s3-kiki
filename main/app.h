@@ -141,6 +141,12 @@ bool app_cmd_handle(char *line); /* extra "@sysu" serial commands */
 void ui_task(void *arg);
 void fetch_task(void *arg);
 /* The fetch task owns all HTTP requests, including OTA streaming. */
+/* Receive buffer for HTTPS clients that live long (the kept hub connection, a
+ * record's download): above CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL, so it lands in
+ * PSRAM instead of the scarce internal heap. */
+#define DASH_HTTP_RX_BUF 4608
+/* Fetch task: frees the kept hub connection (~4 KiB of internal heap) before an OTA image download. */
+void app_hub_close(void);
 /* Any task: the fetch task has a request to send now (instead of at its next 500 ms idle tick). */
 void app_fetch_wake(void);
 int app_hub_json(const char *url, const char *token, const char *post, char *out, int cap, int *len);

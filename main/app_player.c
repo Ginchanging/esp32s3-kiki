@@ -268,7 +268,8 @@ static const char *stream(const char *token, uint32_t seq, const char *id, const
         char url[128], auth[96];
         snprintf(url, sizeof(url), TRACK_URL, id);
         esp_http_client_config_t cfg = {.url = url, .cert_pem = hub_pem_start, .common_name = DASH_HUB_CN,
-                                        .timeout_ms = 15000, .buffer_size = 2048, .disable_auto_redirect = true};
+                                        .timeout_ms = 15000, .buffer_size = DASH_HTTP_RX_BUF,
+                                        .disable_auto_redirect = true};
         client = esp_http_client_init(&cfg);
         if (!client) {
             error = "memory";

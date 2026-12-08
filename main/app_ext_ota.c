@@ -236,6 +236,7 @@ static const char *download(const char *token, const char *digest, const char *e
     snprintf(url, sizeof(url), IMAGE_URL, digest);
     esp_http_client_config_t cfg = {.url = url, .cert_pem = hub_pem_start, .common_name = DASH_HUB_CN,
                                     .timeout_ms = 15000, .buffer_size = 2048, .disable_auto_redirect = true};
+    app_hub_close(); /* the image download gets the internal heap the kept connection held */
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) return "memory";
     snprintf(auth, sizeof(auth), "Bearer %s", token);
