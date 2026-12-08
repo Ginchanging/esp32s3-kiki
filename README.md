@@ -146,7 +146,7 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 ./esp.sh demo gh_failed      # 演示数据：ok / gh_failed / gh_running / server_down / off
 ./esp.sh muse "文字"          # 在板子上显示一条本地测试提醒
 ./esp.sh led 48|38|off       # 板载 RGB 灯引脚（DevKitC-1 v1.0 为 48，v1.1 为 38）
-./esp.sh cat act 4           # 强制 Kiki 进入某个作息（0 睡觉 … 10 晒太阳），测试用
+./esp.sh cat act 4           # 强制 Kiki 进入某个作息（0 睡觉 … 9 晒太阳），测试用
 ./esp.sh cat react 1         # 触发反应：1 CI 成功 2 失败 3 开始 4 服务器掉线 5 恢复 7 摸头 8 早安
 ./esp.sh cat night on        # 夜间模式；cat time 3 = 作息时间快进 3 小时；cat auto = 恢复自动
 ./esp.sh mi lamp on          # 米家：开/关台灯（on / off / bri 60），和点第 6 页的按钮一样

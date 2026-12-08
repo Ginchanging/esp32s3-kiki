@@ -95,7 +95,7 @@ for lang in zh en; do
     shot "clock_${s}_${lang}" --fixture "$FX/8_muse_sensor.json" --clock "$s" --lang "$lang" --now 1796042006
   done
 done
-acts=(sleep exercise breakfast class lunch nap code dinner free wash sunbathe)
+acts=(sleep exercise breakfast class lunch nap code dinner free sunbathe)
 for i in "${!acts[@]}"; do
   shot "act_${i}_${acts[$i]}" --fixture "$FX/1_ok.json" --act "$i" --ms 300
 done
