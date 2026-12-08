@@ -7,6 +7,7 @@
 #include <time.h>
 
 #include "app.h"
+#include "campus_net.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/rmt_tx.h"
@@ -149,7 +150,8 @@ static void led_write(uint8_t r, uint8_t g, uint8_t b)
 
 void led_task(void *arg)
 {
-    vTaskDelay(pdMS_TO_TICKS(3000)); /* campus_nvs is mounted by then */
+    /* The LED GPIO setting lives in campus_nvs: wait for it, at most 3 s as before. */
+    for (int i = 0; i < 30 && !campus_net_storage_ready(); ++i) vTaskDelay(pdMS_TO_TICKS(100));
     rgb_init();
     uint32_t gpio = LED_DEFAULT_GPIO;
     app_nvs_get_u32("dash", "led_gpio", &gpio);
