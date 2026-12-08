@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # trusted sibling module, also under python -I
 from ota import OTAStore, HEX64
 from health import HealthHub
+from music import MusicLibrary
 
 HUB_CN = "esp-dash.local"  # name in the pinned self-signed certificate
 CPU_HIST = 60               # one sample per minute, last hour
@@ -425,6 +426,7 @@ class Hub:
         self.flights = None  # FlightRadar; independent from dashboard freshness/events
         self.calendar = None  # iCloud via HA; independent from dashboard freshness
         self.covers = None  # CoverStore when music_token is configured
+        self.music = MusicLibrary()  # Kiki's records in the private state directory
         self.health = HealthHub(None, {})
         self.device_diagnostics = {}
         self.device_log = DeviceLog(state_path("device_log.jsonl"))
@@ -1570,6 +1572,13 @@ def make_handler(hub, device_token, agent_tokens):
             path = urllib.parse.urlsplit(self.path)
             if path.path.startswith("/api/device/music/cover/"):
                 return self.cover_image(path.path.removeprefix("/api/device/music/cover/"))
+            if path.path.startswith("/api/device/music/track/"):
+                return self.music_track(path.path.removeprefix("/api/device/music/track/"))
+            if path.path == "/api/device/music/library":
+                if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+                    return self.send_json(401, {"error": "unauthorized"})
+                music = getattr(hub, "music", None)
+                return self.send_json(200, music.device_json() if music else {"v": 1, "tracks": []})
             if path.path.startswith("/api/device/ota/images/"):
                 return self.ota_image(path.path, hub.ota, "/api/device/ota/images/")
             if path.path.startswith("/api/device/ext-ota/images/"):
@@ -1696,6 +1705,9 @@ def make_handler(hub, device_token, agent_tokens):
                 return self.send_json(401, {"error": "unauthorized"})
             covers = getattr(hub, "covers", None)
             data = covers.get(cid) if covers else None
+            music = getattr(hub, "music", None)
+            if data is None and music:
+                data = music.cover(cid)  # Kiki's records keep their covers on disk
             if data is None:
                 return self.send_json(404, {"error": "cover not found"})
             self.send_response(200)
@@ -1707,6 +1719,30 @@ def make_handler(hub, device_token, agent_tokens):
                 self.wfile.write(data)
             except (OSError, ssl.SSLError):
                 pass  # the board retries
+
+        def music_track(self, tid):
+            if not hmac.compare_digest(self.bearer().encode(), device_token.encode()):
+                return self.send_json(401, {"error": "unauthorized"})
+            music = getattr(hub, "music", None)
+            found = music.track_file(tid) if music else None
+            if not found:
+                return self.send_json(404, {"error": "track not found"})
+            path, size = found
+            try:
+                f = path.open("rb")
+            except OSError:
+                return self.send_json(404, {"error": "track not found"})
+            with f:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    while chunk := f.read(32768):
+                        self.wfile.write(chunk)
+                except (OSError, ssl.SSLError):
+                    pass  # the board stops or retries; a song is never half-installed anywhere
 
         def cover_upload(self):
             covers = getattr(hub, "covers", None)

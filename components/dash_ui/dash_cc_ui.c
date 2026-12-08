@@ -1,4 +1,5 @@
 #include "dash_cc_ui.h"
+#include "dash_music_ui.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -332,7 +333,18 @@ static void sync_music(void)
     int y = on ? 6 : (MUSIC_H - lv_font_get_line_height(&dash_font_zh16)) / 2; /* alone: centred */
     if (lv_obj_get_y(cc.music_title) != y) lv_obj_set_y(cc.music_title, y);
     set_value(cc.music_artist, on ? (cc.music.artist[0] ? cc.music.artist : dash_tr(S_MUSIC_NO_ARTIST)) : "");
-    set_value(cc.music_state, on ? (dash_music_active(&cc.music, cc.now, NULL) ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE) : "");
+    /* The speaker's record gets a real play / pause button; the Mac's song only a state mark. */
+    const bool kiki = on && cc.music.src == DASH_MUSIC_SRC_KIKI;
+    const bool playing = on && dash_music_active(&cc.music, cc.now, NULL);
+    set_value(cc.music_state, !on ? "" : kiki ? (playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY)
+                                         : (playing ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE));
+    if (lv_obj_is_clickable(cc.music_state) != kiki) {
+        lv_obj_set_clickable(cc.music_state, kiki);
+        lv_obj_set_style_bg_opa(cc.music_state, kiki ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_width(cc.music_title, kiki ? 80 : 96);
+        lv_obj_set_width(cc.music_artist, kiki ? 80 : 96);
+        set_ink(cc.music_state, kiki ? T_TEXT : T_MUTED);
+    }
 }
 
 static void sync_focus(void)
@@ -562,6 +574,14 @@ static void mute_clicked(lv_event_t *e)
     dash_cc_ui_toggle_mute();
 }
 
+static void music_state_clicked(lv_event_t *e)
+{
+    (void)e;
+    if (!cc.panel) return;
+    touched();
+    dash_music_ui_player(DASH_PLAYER_TOGGLE, -1);
+}
+
 static void music_clicked(lv_event_t *e)
 {
     (void)e;
@@ -686,9 +706,16 @@ static void build_main(lv_obj_t *p)
     lv_obj_t *note = rect(m, 8, 8, 36, 36, T_LINE, 8);
     lv_obj_t *glyph_label = text(note, 0, 8, 36, &lv_font_montserrat_20, T_ACCENT, LV_TEXT_ALIGN_CENTER);
     lv_label_set_text(glyph_label, LV_SYMBOL_AUDIO);
-    cc.music_title = text(m, 52, 6, 104, &dash_font_zh16, T_TEXT, LV_TEXT_ALIGN_LEFT);
-    cc.music_artist = text(m, 52, 27, 104, &dash_font_zh16, T_MUTED, LV_TEXT_ALIGN_LEFT);
-    cc.music_state = text(m, 160, 18, 20, &lv_font_montserrat_14, T_MUTED, LV_TEXT_ALIGN_CENTER);
+    cc.music_title = text(m, 52, 6, 96, &dash_font_zh16, T_TEXT, LV_TEXT_ALIGN_LEFT);
+    cc.music_artist = text(m, 52, 27, 96, &dash_font_zh16, T_MUTED, LV_TEXT_ALIGN_LEFT);
+    cc.music_state = text(m, 136, 4, 44, &lv_font_montserrat_16, T_MUTED, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_height(cc.music_state, 44);
+    lv_obj_set_style_pad_top(cc.music_state, 12, 0);
+    lv_obj_set_style_radius(cc.music_state, 14, 0);
+    lv_obj_set_style_bg_color(cc.music_state, lv_color_hex(T_LINE), 0);
+    lv_obj_set_style_bg_opa(cc.music_state, LV_OPA_TRANSP, 0);
+    lv_obj_add_event_cb(cc.music_state, music_state_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_clickable(cc.music_state, false); /* only for the speaker's record */
 
     for (int i = 0; i < BARS; ++i) {
         cc.drawn_key[i] = UINT32_MAX;

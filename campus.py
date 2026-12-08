@@ -547,7 +547,7 @@ def main():
     parser.add_argument("action", choices=("flash", "setup", "status", "scan", "retry", "clear",
                                            "dash", "token", "bemfa", "lang", "demo", "muse",
                                            "led", "monitor", "cat", "agent", "mi", "knob", "lcd", "wifips", "sit", "spectrum",
-                                           "music", "cover", "sign", "wheel", "vol", "cc", "focus", "sleep", "clock",
+                                           "music", "cover", "play", "sign", "wheel", "vol", "cc", "focus", "sleep", "clock",
                                            "ext-flash", "ext-setup", "ext-ap", "ext-status", "ext-pair",
                                            "ext-campus", "ext-hotspot", "ext-resume", "ext-tone",
                                            "ext-song", "ext-sfx"))
@@ -648,6 +648,13 @@ def main():
                     raise ValueError("歌名太长：巴法云单条消息最多 256 字节。")
                 replies = device.request("MUSIC " + (payload if payload == "off" else data.hex()))
                 return 0 if any(r.startswith("music injected=1") for r in replies) else 1
+            if args.action == "play":
+                value = (args.value or "").strip()
+                if value and value not in ("toggle", "pause", "resume", "next", "prev", "stop", "lib") and \
+                        not re.fullmatch(r"[1-8]", value):
+                    raise ValueError("用法：play [1..8|toggle|pause|resume|next|prev|stop|lib]（副板喇叭放 Kiki 唱片）")
+                replies = device.request(("PLAY " + value).strip())
+                return 0 if any(r.startswith("player link=") for r in replies) else 1
             if args.action == "cover":
                 value = (args.value or "").strip()
                 if value not in ("demo", "off"):

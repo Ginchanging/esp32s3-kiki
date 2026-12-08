@@ -279,6 +279,7 @@ void fetch_task(void *arg)
         if (app_take_mi_request(mi_dev, sizeof(mi_dev), &mi_on, &mi_bri)) {
             mi_control(token, mi_dev, mi_on, mi_bri);
         }
+        app_player_fetch(token, body, BODY_MAX); /* Kiki's records: library, and a song to send */
         fetch_cover(token);
         int64_t now_ms = esp_timer_get_time() / 1000;
         int32_t day;

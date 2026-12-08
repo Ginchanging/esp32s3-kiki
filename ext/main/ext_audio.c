@@ -1,4 +1,5 @@
 #include "ext_audio.h"
+#include "ext_music.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -10,9 +11,9 @@
 
 #define SAMPLE_HZ DASH_SFX_SAMPLE_HZ
 #define TONE_HZ 660
-#define CHUNK 160
+#define CHUNK EXT_AUDIO_CHUNK
 
-/* One I2S channel at a time: the tone and the song share GPIO 4/5/6. */
+/* One I2S channel at a time: the tone, the song, sounds and records share GPIO 4/5/6. */
 static atomic_bool busy;
 /* The main board's volume level (KIKI_EXT_VOLUME_DEFAULT = the original loudness). */
 static atomic_int volume = KIKI_EXT_VOLUME_DEFAULT;
@@ -35,14 +36,14 @@ static float volume_gain(void)
     return x * x;
 }
 
-static esp_err_t open_tx(i2s_chan_handle_t *tx)
+static esp_err_t open_tx_at(uint32_t rate, i2s_chan_handle_t *tx)
 {
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     channel.auto_clear = true;
     esp_err_t err = i2s_new_channel(&channel, tx, NULL);
     if (err != ESP_OK) return err;
     const i2s_std_config_t config = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_HZ),
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(rate),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {.mclk = I2S_GPIO_UNUSED, .bclk = GPIO_NUM_4, .ws = GPIO_NUM_5,
                      .dout = GPIO_NUM_6, .din = I2S_GPIO_UNUSED},
@@ -54,6 +55,11 @@ static esp_err_t open_tx(i2s_chan_handle_t *tx)
         *tx = NULL;
     }
     return err;
+}
+
+static esp_err_t open_tx(i2s_chan_handle_t *tx)
+{
+    return open_tx_at(SAMPLE_HZ, tx);
 }
 
 static void close_tx(i2s_chan_handle_t tx)
@@ -76,6 +82,35 @@ static esp_err_t write_chunk(i2s_chan_handle_t tx, int16_t buffer[CHUNK][2])
     size_t written;
     esp_err_t err = i2s_channel_write(tx, buffer, sizeof(int16_t[CHUNK][2]), &written, 250);
     return err == ESP_OK && written != sizeof(int16_t[CHUNK][2]) ? ESP_ERR_TIMEOUT : err;
+}
+
+bool ext_audio_claim(int wait_ms)
+{
+    for (int waited = 0;; waited += 20) {
+        if (!atomic_exchange(&busy, true)) return true;
+        if (waited >= wait_ms) return false;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+void ext_audio_release(void)
+{
+    atomic_store(&busy, false);
+}
+
+esp_err_t ext_audio_open(uint32_t rate, i2s_chan_handle_t *tx)
+{
+    return open_tx_at(rate, tx);
+}
+
+void ext_audio_close(i2s_chan_handle_t tx)
+{
+    close_tx(tx);
+}
+
+esp_err_t ext_audio_write(i2s_chan_handle_t tx, int16_t buffer[EXT_AUDIO_CHUNK][2])
+{
+    return write_chunk(tx, buffer);
 }
 
 esp_err_t ext_play_test_tone(void)
@@ -202,7 +237,10 @@ static void sfx_task(void *arg)
     for (;;) {
         dash_sfx_t sfx;
         xQueueReceive(sfx_queue, &sfx, portMAX_DELAY);
-        if (atomic_exchange(&busy, true)) continue; /* the tone or the song owns the channel */
+        /* The record may already be pausing in response to the main board's
+         * command. Give its fade and DMA time to finish before the chime. */
+        if (sfx == DASH_SFX_POMO_DONE) ext_music_pause();
+        if (!ext_audio_claim(sfx == DASH_SFX_POMO_DONE ? 1000 : 0)) continue;
         i2s_chan_handle_t tx = NULL;
         if (open_tx(&tx) != ESP_OK) {
             atomic_store(&busy, false);

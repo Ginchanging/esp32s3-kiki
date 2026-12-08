@@ -90,6 +90,84 @@ typedef struct {
     uint8_t auth[KIKI_EXT_WIFI_AUTH];
 } kiki_ext_wifi_reply_t;
 
+/* KEXM: Kiki's records on the extension's speaker. Older boards ignore this magic.
+ *
+ * Status and control over the UDP port above: request = kiki_ext_request_t with
+ * KIKI_EXT_MUSIC_MAGIC and a KIKI_EXT_MUSIC_* command, ALWAYS answered with
+ * kiki_ext_music_t (unlike KEX1 sounds), so the main board sends it on its own
+ * socket and repeats a command until the status agrees. Old extensions drop the
+ * magic: no answer means "update the extension".
+ *
+ * Loading over TCP (KIKI_EXT_MUSIC_PORT), shaped like KEXO: the extension sends a
+ * random challenge, the main board a header authenticated with HMAC-SHA256 keyed
+ * with the hotspot password over challenge || header, the extension a signed
+ * reply. On OK the main board streams exactly `size` bytes (a mono IMA ADPCM WAV,
+ * dash_adpcm.h) and the extension starts playing once a second is buffered, then
+ * sends a final signed reply after checking the SHA-256. On SAME the extension
+ * already holds that song and has started it from the beginning; nothing follows.
+ * A new song replaces the one in memory. All words big-endian. */
+#define KIKI_EXT_MUSIC_MAGIC UINT32_C(0x4b45584d) /* KEXM */
+#define KIKI_EXT_MUSIC_PORT 48774
+#define KIKI_EXT_MUSIC_VERSION 1
+#define KIKI_EXT_MUSIC_MAX (6u * 1024 * 1024) /* one song in the extension's PSRAM */
+#define KIKI_EXT_MUSIC_CHALLENGE 16
+
+enum { /* UDP commands */
+    KIKI_EXT_MUSIC_STATUS = 0,
+    KIKI_EXT_MUSIC_PAUSE,
+    KIKI_EXT_MUSIC_RESUME,
+    KIKI_EXT_MUSIC_STOP, /* stops and rewinds; the song stays in memory for SAME */
+};
+
+enum { /* kiki_ext_music_t.state */
+    KIKI_EXT_MUSIC_IDLE = 0, /* nothing playing (maybe a stopped song in memory) */
+    KIKI_EXT_MUSIC_LOADING,  /* waiting for data: starting, or the transfer fell behind */
+    KIKI_EXT_MUSIC_PLAYING,
+    KIKI_EXT_MUSIC_PAUSED,
+    KIKI_EXT_MUSIC_ENDED,    /* played to the end; still in memory */
+    KIKI_EXT_MUSIC_ERROR,    /* transfer failed or the hash did not match; memory freed */
+};
+
+enum { /* load replies */
+    KIKI_EXT_MUSIC_OK = 0,
+    KIKI_EXT_MUSIC_BAD_AUTH,
+    KIKI_EXT_MUSIC_BAD_FILE, /* size out of range or not a playable WAV */
+    KIKI_EXT_MUSIC_SAME,
+    KIKI_EXT_MUSIC_NO_MEMORY,
+    KIKI_EXT_MUSIC_HASH,
+    KIKI_EXT_MUSIC_TIMEOUT,
+    KIKI_EXT_MUSIC_UPDATING,
+    KIKI_EXT_MUSIC_HASH_ENGINE, /* SHA-256 could not run */
+};
+
+typedef struct {
+    uint32_t magic, nonce, state;
+    uint32_t pos_ms, dur_ms;   /* position and length of the song in memory */
+    uint32_t loaded, size;     /* bytes received of the song in memory */
+    uint8_t id[8];             /* first 8 bytes of its SHA-256 = the hub's track id; 0 = none */
+} kiki_ext_music_t;
+
+typedef struct {
+    uint32_t magic, version, size, reserved;
+    uint8_t sha256[32];
+    uint8_t auth[KIKI_EXT_WIFI_AUTH];
+} kiki_ext_music_header_t;
+
+typedef struct {
+    uint32_t magic, status;
+    uint8_t auth[KIKI_EXT_WIFI_AUTH];
+} kiki_ext_music_reply_t;
+
+typedef struct {
+    uint8_t challenge[KIKI_EXT_MUSIC_CHALLENGE];
+    kiki_ext_music_header_t header;
+} kiki_ext_music_header_auth_t;
+
+typedef struct {
+    uint8_t challenge[KIKI_EXT_MUSIC_CHALLENGE];
+    kiki_ext_music_reply_t reply;
+} kiki_ext_music_reply_auth_t;
+
 /* ------------------------------------------------------------------------
  * NEVER CHANGE THE TWO MESSAGES BELOW. Any main board must be able to tell
  * which firmware any extension runs, and to update it, whatever KEW magic

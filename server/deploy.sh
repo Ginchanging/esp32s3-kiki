@@ -11,7 +11,7 @@ SEC=secrets
 push() { # host unit-file credential-pairs...
   local host="$1" unit="$2"; shift 2
   local tmp; tmp="$(ssh "$host" mktemp -d)"
-  scp -q dashd.py ota.py health.py ha_setup.py health_watch.py flight_coord_LICENSE.txt "$unit" "$host:$tmp/"
+  scp -q dashd.py ota.py music.py health.py ha_setup.py health_watch.py flight_coord_LICENSE.txt "$unit" "$host:$tmp/"
   local creds=()
   while [ $# -gt 0 ]; do scp -q "$1" "$host:$tmp/cred_$2"; creds+=("$2"); shift 2; done
   ssh "$host" "sudo -n bash -s" <<EOF
@@ -22,6 +22,7 @@ if [ -f /opt/esp-dash/dashd.py ]; then install -m 644 /opt/esp-dash/dashd.py /op
 if [ -f /etc/systemd/system/$(basename "$unit") ]; then cp /etc/systemd/system/$(basename "$unit") /etc/systemd/system/$(basename "$unit").previous; fi
 install -m 644 $tmp/dashd.py /opt/esp-dash/dashd.py
 install -m 644 $tmp/ota.py /opt/esp-dash/ota.py
+install -m 644 $tmp/music.py /opt/esp-dash/music.py
 install -m 644 $tmp/health.py /opt/esp-dash/health.py
 install -m 644 $tmp/ha_setup.py /opt/esp-dash/ha_setup.py
 install -m 644 $tmp/health_watch.py /opt/esp-dash/health_watch.py

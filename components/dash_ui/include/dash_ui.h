@@ -57,6 +57,9 @@ typedef void (*dash_ui_brightness_cb_t)(int percent, bool commit);
 typedef void (*dash_ui_focus_cb_t)(const dash_focus_state_t *focus);
 /* Clock mode (control center > Focus > Clock): the chosen style changed; persist it. */
 typedef void (*dash_ui_clock_style_cb_t)(int style);
+/* Kiki's records: play / pause / skip on the extension's speaker (dash_player_action_t); track =
+ * library index for DASH_PLAYER_PLAY, else -1. The app answers through dash_state_t.player. */
+typedef void (*dash_ui_player_cb_t)(dash_player_action_t action, int track);
 
 /* Allocator for pixel-art image buffers; call before dash_ui_create(). The CPU only reads
  * them while blending, so the board keeps even small ones out of internal RAM. */
@@ -151,6 +154,7 @@ void dash_ui_sign_set(dash_sign_mode_t mode, const char *custom);
 /* Arcade: sounds (silent while the control center's volume is muted or 0), the persisted best
  * score, and the custom decision wheel. */
 void dash_ui_set_sfx_cb(dash_ui_sfx_cb_t cb);
+void dash_ui_set_player_cb(dash_ui_player_cb_t cb);
 void dash_ui_set_arcade_save_cb(dash_ui_arcade_save_cb_t cb);
 void dash_ui_arcade_restore(uint32_t fish_best);
 

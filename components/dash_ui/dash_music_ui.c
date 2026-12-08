@@ -29,6 +29,16 @@ LV_FONT_DECLARE(dash_font_zh20)
 #define BIG_CELL 4
 #define BIG_MS 200
 #define FULL_BAR_W 200
+/* Kiki's records: the list (one card per song) and the speaker's transport buttons. */
+#define LIST_Y 34
+#define LIST_H 242
+#define ROW_H 44
+#define ROW_DY 47
+#define CTRL_Y 228
+#define CTRL_W 64
+#define CTRL_H 44
+
+static dash_ui_player_cb_t player_cb; /* outlives the tool and language rebuilds */
 
 /* The last cover the fetch task delivered. It outlives the tool (and language rebuilds), so a
  * song from the same album, which has the same id, shows it again without a download. */
@@ -44,6 +54,12 @@ static struct {
 
 static struct {
     lv_obj_t *scr, *idle, *track, *title, *artist, *source, *status, *time, *bar, *fill;
+    lv_obj_t *head, *pill, *ctrl[3], *list, *note;
+    lv_obj_t *rows[DASH_PLAYER_TRACKS], *row_title[DASH_PLAYER_TRACKS], *row_sub[DASH_PLAYER_TRACKS];
+    int row_count, sel;
+    int8_t row_hot[DASH_PLAYER_TRACKS]; /* -1 unknown, 0 plain, 1 the current song */
+    const dash_player_t *pl;            /* the caller's copy of the state (lives as long as the UI) */
+    bool want_list, list_on, kiki;
     dash_pix_t stage;
     lv_timer_t *timer;
     uint32_t frame;
@@ -111,6 +127,7 @@ static const char *source_name(const dash_music_t *m)
 {
     return m->src == DASH_MUSIC_SRC_MAC      ? "Mac"
            : m->src == DASH_MUSIC_SRC_IPHONE ? "iPhone"
+           : m->src == DASH_MUSIC_SRC_KIKI   ? dash_tr(S_MUSIC_SRC_KIKI)
                                              : dash_tr(S_MUSIC_SRC_OTHER);
 }
 
@@ -252,7 +269,49 @@ static void collapse(void)
 
 static void refresh(void)
 {
-    if (mu.have_last) dash_music_ui_update(&mu.last, mu.last_now);
+    if (mu.have_last) dash_music_ui_update(&mu.last, mu.pl, mu.last_now);
+}
+
+void dash_ui_set_player_cb(dash_ui_player_cb_t cb)
+{
+    player_cb = cb;
+}
+
+void dash_music_ui_player(dash_player_action_t action, int track)
+{
+    if (player_cb) player_cb(action, track);
+}
+
+/* A song in the list: start it, or pause / resume it if it is the one in hand. */
+static void choose(int i)
+{
+    if (!mu.pl || i < 0 || i >= mu.pl->count || mu.pl->link != DASH_PLAYER_READY) return;
+    if (i == dash_player_shown(mu.pl) && dash_player_engaged(mu.pl)) dash_music_ui_player(DASH_PLAYER_TOGGLE, i);
+    else dash_music_ui_player(DASH_PLAYER_PLAY, i);
+    mu.want_list = false; /* back to the record turning */
+    mu.sel = -1;
+    dash_menu_focus_clear();
+}
+
+static void row_clicked(lv_event_t *e)
+{
+    choose((int)(intptr_t)lv_event_get_user_data(e));
+    refresh();
+}
+
+static void ctrl_clicked(lv_event_t *e)
+{
+    static const dash_player_action_t act[3] = {DASH_PLAYER_PREV, DASH_PLAYER_TOGGLE, DASH_PLAYER_NEXT};
+    dash_music_ui_player(act[(int)(intptr_t)lv_event_get_user_data(e)], -1);
+}
+
+static void pill_clicked(lv_event_t *e)
+{
+    (void)e;
+    mu.want_list = !mu.list_on;
+    mu.sel = -1;
+    dash_menu_focus_clear();
+    refresh();
 }
 
 static void full_clicked(lv_event_t *e)
@@ -318,10 +377,29 @@ void dash_music_ui_create(lv_obj_t *pane)
     bool zh = dash_i18n_get() == DASH_LANG_ZH;
     const lv_font_t *small = zh ? &dash_font_zh12 : &lv_font_montserrat_12;
     mu.scr = lv_obj_get_screen(pane);
-    lv_obj_t *t = text(pane, DASH_TOOL_TITLE_X, 3, 180, 1, zh ? &dash_font_zh20 : &lv_font_montserrat_20, T_TEXT,
-                       LV_TEXT_ALIGN_LEFT);
+    /* Records / Now: switches between the song and the list. A word in Chinese, an icon in
+     * English, where the title needs the room. */
+    const int pill_w = zh ? 66 : 44, pill_x = 230 - pill_w;
+    lv_obj_t *t = mu.head = text(pane, DASH_TOOL_TITLE_X, 3, pill_x - 4 - DASH_TOOL_TITLE_X, 1,
+                                 zh ? &dash_font_zh20 : &lv_font_montserrat_20, T_TEXT, LV_TEXT_ALIGN_LEFT);
     lv_label_set_text(t, dash_tr(S_MUSIC_TITLE));
-    mu.idle = text(pane, 10, 130, 220, 1, zh ? &dash_font_zh16 : &lv_font_montserrat_16, T_MUTED,
+    lv_obj_t *pill = mu.pill = text(pane, pill_x, 4, pill_w, 1, zh ? &dash_font_zh16 : &lv_font_montserrat_16,
+                                    T_TEXT, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_height(pill, 26);
+    lv_obj_set_style_pad_top(pill, zh ? 2 : 4, 0);
+    lv_obj_set_style_bg_color(pill, lv_color_hex(T_LINE), 0);
+    lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(pill, 13, 0);
+    lv_obj_set_clickable(pill, true);
+    lv_obj_set_ext_click_area(pill, 10);
+    lv_obj_add_event_cb(pill, pill_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_hidden(pill, true);
+    mu.list = rect(pane, 0, LIST_Y, DASH_UI_W, LIST_H, T_BG, 0);
+    lv_obj_set_hidden(mu.list, true);
+    mu.note = text(pane, 10, LIST_Y + LIST_H - 20, 220, 1, &dash_font_zh16, T_MUTED, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_hidden(mu.note, true);
+    mu.sel = -1;
+    mu.idle = text(pane, 10, 110, 220, 3, zh ? &dash_font_zh16 : &lv_font_montserrat_16, T_MUTED,
                    LV_TEXT_ALIGN_CENTER);
     lv_label_set_text(mu.idle, dash_tr(S_MUSIC_IDLE));
     mu.track = rect(pane, 0, 34, DASH_UI_W, 242, T_BG, 0);
@@ -347,6 +425,90 @@ void dash_music_ui_create(lv_obj_t *pane)
     mu.bar = rect(card, 10, 94, BAR_W, 8, T_LINE, 3);
     mu.fill = rect(mu.bar, 0, 0, 0, 8, 0xC2A7FA, 3);
     mu.time = text(card, 10, 105, 200, 1, small, T_MUTED, LV_TEXT_ALIGN_RIGHT);
+    static const char *const glyph[3] = {LV_SYMBOL_PREV, LV_SYMBOL_PLAY, LV_SYMBOL_NEXT};
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *b = mu.ctrl[i] = text(pane, 16 + i * (CTRL_W + 8), CTRL_Y, CTRL_W, 1, &lv_font_montserrat_20,
+                                        T_TEXT, LV_TEXT_ALIGN_CENTER);
+        lv_obj_set_height(b, CTRL_H);
+        lv_obj_set_style_pad_top(b, (CTRL_H - lv_font_get_line_height(&lv_font_montserrat_20)) / 2, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(T_LINE), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(b, 8, 0);
+        lv_label_set_text(b, glyph[i]);
+        lv_obj_set_clickable(b, true);
+        lv_obj_add_event_cb(b, ctrl_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_set_hidden(b, true);
+    }
+    dash_music_ui_player(DASH_PLAYER_REFRESH, -1); /* the list may have changed on the hub */
+}
+
+/* The info card: the Mac's song keeps its two-line title; the speaker's song makes room for
+ * the transport buttons. */
+static void layout(bool kiki)
+{
+    const int line = lv_font_get_line_height(&dash_font_zh16);
+    lv_label_set_long_mode(mu.title, kiki ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_height(mu.title, kiki ? line : 2 * line);
+    lv_obj_set_y(mu.title, kiki ? 5 : 8);
+    lv_obj_set_y(mu.artist, kiki ? 27 : 50);
+    lv_obj_set_y(mu.bar, kiki ? 52 : 94);
+    lv_obj_set_y(mu.source, kiki ? 63 : 75);
+    lv_obj_set_y(mu.time, kiki ? 63 : 105);
+    show(mu.status, !kiki);
+    mu.kiki = kiki;
+}
+
+static void build_rows(int count)
+{
+    if (count == mu.row_count) return;
+    dash_menu_focus_clear(); /* it may outline a card about to go */
+    lv_obj_clean(mu.list);
+    memset(mu.rows, 0, sizeof(mu.rows));
+    for (int i = 0; i < count; ++i) {
+        lv_obj_t *c = mu.rows[i] = rect(mu.list, 10, 2 + i * ROW_DY, 220, ROW_H, T_CARD, T_RADIUS);
+        lv_obj_set_clickable(c, true);
+        lv_obj_add_event_cb(c, row_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        mu.row_title[i] = text(c, 10, 2, 200, 1, &dash_font_zh16, T_TEXT, LV_TEXT_ALIGN_LEFT);
+        mu.row_sub[i] = text(c, 10, 23, 200, 1, &dash_font_zh16, T_MUTED, LV_TEXT_ALIGN_LEFT);
+        mu.row_hot[i] = -1;
+    }
+    lv_obj_set_scroll_dir(mu.list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(mu.list, LV_SCROLLBAR_MODE_OFF);
+    mu.row_count = count;
+}
+
+static void fmt_time(char *buf, size_t n, unsigned s);
+
+static void update_list(const dash_player_t *p)
+{
+    build_rows(p->count);
+    const int shown = dash_player_engaged(p) ? dash_player_shown(p) : -1;
+    const dash_play_state_t state = dash_player_shown_state(p);
+    for (int i = 0; i < p->count; ++i) {
+        const dash_track_t *t = &p->tracks[i];
+        char buf[DASH_MUSIC_ARTIST + 40], len[12];
+        const char *artist = t->artist[0] ? t->artist : dash_tr(S_MUSIC_NO_ARTIST);
+        set_value(mu.row_title[i], t->title);
+        fmt_time(len, sizeof(len), t->duration_s);
+        if (i == shown && state == DASH_PLAY_LOADING) {
+            char what[32];
+            if (p->requested >= 0) snprintf(what, sizeof(what), "%s", dash_tr(S_MUSIC_LOADING));
+            else snprintf(what, sizeof(what), dash_tr(S_MUSIC_LOADING_FMT), p->loaded_pct);
+            snprintf(buf, sizeof(buf), "%s · %s", what, artist);
+        } else if (i == shown) {
+            const char *mark = state == DASH_PLAY_PAUSED ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY;
+            snprintf(buf, sizeof(buf), "%s %s · %s", mark, len, artist);
+        } else {
+            snprintf(buf, sizeof(buf), "%s · %s", len, artist);
+        }
+        set_value(mu.row_sub[i], buf);
+        int8_t hot = i == shown;
+        if (mu.row_hot[i] != hot) {
+            mu.row_hot[i] = hot;
+            lv_obj_set_style_text_color(mu.row_title[i], lv_color_hex(hot ? T_ACCENT : T_TEXT), 0);
+            lv_obj_set_style_bg_color(mu.rows[i], lv_color_hex(hot ? 0x2F2A3D : T_CARD), 0);
+        }
+    }
 }
 
 static void ensure_thumb(void)
@@ -390,28 +552,74 @@ static void update_full(const dash_music_t *m, bool active, uint16_t at)
     }
 }
 
-void dash_music_ui_update(const dash_music_t *m, int64_t now)
+void dash_music_ui_update(const dash_music_t *m, const dash_player_t *p, int64_t now)
 {
     if (!mu.title) return;
     if (m != &mu.last) mu.last = *m;
+    if (p) mu.pl = p;
     mu.last_now = now;
     mu.have_last = true;
     uint16_t at = 0;
     bool active = dash_music_active(m, now, &at);
     bool showable = active || dash_music_showable(m, now);
     if (!active) at = m->elapsed_s;
+    /* With nothing to show, the list is the page; otherwise the pill switches. */
+    const bool list_on = mu.pl && (mu.want_list || !showable);
+    if (list_on != mu.list_on) {
+        mu.list_on = list_on;
+        mu.sel = -1;
+        dash_menu_focus_clear();
+        if (list_on && mu.full) collapse();
+    }
+    set_value(mu.head, dash_tr(list_on ? S_MUSIC_RECORDS : S_MUSIC_TITLE));
+    show(mu.pill, mu.pl && showable);
+    if (dash_i18n_get() == DASH_LANG_ZH) set_value(mu.pill, dash_tr(list_on ? S_MUSIC_NOW_BTN : S_MUSIC_RECORDS_BTN));
+    else set_value(mu.pill, list_on ? LV_SYMBOL_AUDIO : LV_SYMBOL_LIST);
+    const int count = mu.pl ? mu.pl->count : 0;
+    show(mu.list, list_on && count > 0);
+    const bool list_controls = list_on && count > 0 && mu.pl->link == DASH_PLAYER_READY;
+    const char *note = "";
+    if (list_on && count > 0 && mu.pl->link == DASH_PLAYER_NO_SPEAKER) note = dash_tr(S_MUSIC_NO_SPEAKER);
+    else if (list_on && count > 0 && mu.pl->link == DASH_PLAYER_OLD_SPEAKER) note = dash_tr(S_MUSIC_OLD_SPEAKER);
+    else if (list_on && count > 0 && mu.pl->load_failed) note = dash_tr(S_MUSIC_LOAD_FAILED);
+    set_value(mu.note, note);
+    show(mu.note, note[0] != '\0');
+    if (list_on && count > 0) {
+        const int height = (list_controls ? CTRL_Y - LIST_Y - 4 : LIST_H) - (note[0] ? 22 : 0);
+        lv_obj_set_height(mu.list, height);
+        lv_obj_set_y(mu.note, LIST_Y + height + 1);
+        lv_obj_set_scrollable(mu.list, 2 + (count - 1) * ROW_DY + ROW_H > height);
+        update_list(mu.pl);
+    }
+    if (list_on && !count) {
+        set_value(mu.idle, dash_tr(!mu.pl->lib_ok ? (mu.pl->lib_failed ? S_MUSIC_LIB_FAIL : S_MUSIC_LIB_WAIT)
+                                                  : S_MUSIC_LIB_EMPTY));
+    } else if (!showable) {
+        set_value(mu.idle, dash_tr(S_MUSIC_IDLE));
+    }
+    const bool kiki = m->src == DASH_MUSIC_SRC_KIKI;
+    if (kiki != mu.kiki) layout(kiki);
+    for (int i = 0; i < 3; ++i) show(mu.ctrl[i], list_controls || (kiki && showable && !list_on));
+    set_value(mu.ctrl[1], kiki && active ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     if (mu.full && (!showable || has_cover(m) != mu.full_cover)) {
         collapse(); /* stopped, or the cover arrived (or went): rebuild with the other picture */
         if (showable) expand();
     }
     if (mu.full) update_full(m, active, at);
 
-    show(mu.idle, !showable);
-    show(mu.track, showable);
+    show(mu.idle, list_on ? !count : !showable);
+    show(mu.track, showable && !list_on);
     if (showable) {
         set_value(mu.title, m->title);
         set_value(mu.artist, m->artist[0] ? m->artist : dash_tr(S_MUSIC_NO_ARTIST));
-        set_value(mu.source, source_name(m));
+        char loading[32];
+        if (kiki && mu.pl && dash_player_shown_state(mu.pl) == DASH_PLAY_LOADING) {
+            if (mu.pl->requested >= 0) snprintf(loading, sizeof(loading), "%s", dash_tr(S_MUSIC_LOADING));
+            else snprintf(loading, sizeof(loading), dash_tr(S_MUSIC_LOADING_FMT), mu.pl->loaded_pct);
+            set_value(mu.source, loading);
+        } else {
+            set_value(mu.source, source_name(m));
+        }
         set_value(mu.status, dash_tr(active ? S_MUSIC_PLAYING : S_MUSIC_PAUSED));
         char buf[40], a[12], b[12];
         if (m->duration_s) {
@@ -442,13 +650,13 @@ void dash_music_ui_update(const dash_music_t *m, int64_t now)
         mu.drawn = false;
     }
     /* The stage under the full screen stays frozen: redrawing it would only resend hidden pixels. */
-    bool animate = active && !mu.full;
+    bool animate = active && !mu.full && !list_on;
     if (animate && !mu.timer) mu.timer = lv_timer_create(tick, FRAME_MS, NULL);
     if (!animate && mu.timer) {
         lv_timer_delete(mu.timer);
         mu.timer = NULL;
     }
-    if (showable && !mu.drawn && !mu.full) draw_stage(); /* paused: one still frame */
+    if (showable && !list_on && !mu.drawn && !mu.full) draw_stage(); /* paused: one still frame */
 }
 
 bool dash_music_ui_click(void)
@@ -458,10 +666,43 @@ bool dash_music_ui_click(void)
         refresh();
         return true;
     }
-    if (!mu.title || !mu.have_last || !dash_music_showable(&mu.last, mu.last_now)) return false;
+    if (!mu.title) return false;
+    if (mu.list_on) {
+        if (mu.pl && mu.pl->count) {
+            int shown = dash_player_shown(mu.pl);
+            choose(mu.sel >= 0 ? mu.sel : shown >= 0 ? shown : 0);
+            refresh();
+        }
+        return true;
+    }
+    if (!mu.have_last || !dash_music_showable(&mu.last, mu.last_now)) return false;
+    if (mu.last.src == DASH_MUSIC_SRC_KIKI) { /* the speaker's song: play / pause */
+        dash_music_ui_player(DASH_PLAYER_TOGGLE, -1);
+        return true;
+    }
     expand();
     refresh();
     return true;
+}
+
+bool dash_music_ui_turn(int steps)
+{
+    if (!mu.title || !mu.pl || !steps) return false;
+    if (mu.list_on) {
+        if (!mu.pl->count) return true;
+        int base = mu.sel >= 0 ? mu.sel : dash_player_shown(mu.pl);
+        mu.sel = dash_player_step(mu.pl, base, steps); /* from nothing: the first or the last song */
+        if (mu.sel >= 0 && mu.sel < mu.row_count && mu.rows[mu.sel]) {
+            dash_menu_focus_show(mu.rows[mu.sel]);
+            lv_obj_scroll_to_view(mu.rows[mu.sel], LV_ANIM_ON);
+        }
+        return true;
+    }
+    if (mu.have_last && mu.last.src == DASH_MUSIC_SRC_KIKI) {
+        dash_music_ui_player(steps > 0 ? DASH_PLAYER_NEXT : DASH_PLAYER_PREV, -1);
+        return true;
+    }
+    return false;
 }
 
 bool dash_music_ui_expanded(void)
@@ -511,6 +752,7 @@ void dash_music_ui_demo_cover(bool on)
 
 void dash_music_ui_destroy(void)
 {
+    if (mu.list_on) dash_menu_focus_clear(); /* it may outline a song card */
     collapse(); /* the full screen hangs on the screen, not in the pane */
     if (mu.timer) lv_timer_delete(mu.timer);
     dash_pix_destroy(&mu.stage);

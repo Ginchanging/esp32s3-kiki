@@ -122,6 +122,7 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 | `fixtures/` | 模拟数据，模拟器和板子的 `demo` 命令共用 |
 | `server/` | hub/agent 程序 `dashd.py`、systemd 单元、`deploy.sh`（`secrets/` 和 `certs/hub.key` 不入库）；`homeassistant/` 和 `mihome.json` 是米家接入 |
 | `campus.py`、`esp.sh` | Mac 上的工具（Windows 上仍可用 `esp.ps1`） |
+| `hardware/carrier/` | 主板和副板共用的嘉立创底板（KiCad 10）。改 `board_spec.py` 后运行 `build.sh` 重新生成 |
 
 ## 日常命令（Mac）
 
@@ -159,6 +160,8 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 ./esp.sh sign custom "午饭去啦，一点回来"   # 自定义状态牌文字（保存在板子上）
 ./esp.sh wheel "猪脚饭,麻辣烫,拉面,轻食"   # 决策转盘的自定义选项（2–8 项）；wheel reset 删除
 ./esp.sh music "晴天" "周杰伦"  # 本地测试「正在听」；music off 清除
+./esp.sh songs list          # 查看 Kiki 唱片曲库
+./esp.sh play 1              # 用副板喇叭播放曲库中的第一首
 ./esp.sh ext sfx 1           # 副板喇叭试听音效（1–7，见下方副板接线）
 ./esp.sh vol 70              # 喇叭音量 0–100（50 = 原来的音量）；vol mute / vol unmute
 ./esp.sh cc open             # 打开 / 关闭（cc close）首页下拉的控制中心，方便镜像截图
@@ -264,7 +267,25 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 - `--once --dry-run --save-cover c.rgb565` 只转换不上传，可以用 `./build-sim/dash_sim --tool music --cover c.rgb565` 在模拟器里预览。
 - 连上板子后，`./esp.sh cover demo` 会给当前歌曲贴一张带 DEMO 标记的演示封面，用来检查屏幕颜色；`./esp.sh cover off` 撤掉。
 
-**全屏播放**：在听歌页点上半部分（黑胶和频谱那块），或者短按旋钮，就进入全屏。再点一下屏幕任意位置，或者再短按一次旋钮，就退出。歌停了、离开工具箱或开始 OTA 时会自动退出。
+**全屏播放**可通过点击听歌页上半部分的唱片进入。显示 Mac 正在播放的歌时也可以短按旋钮进入。点屏幕任意位置或短按旋钮即可退出。歌停了、离开工具箱或开始 OTA 时会自动退出。
+
+## Kiki 唱片机
+
+在「工具箱 → 音乐 → 唱片」点一首歌，就能用副板的喇叭播放。主板需要连上副板热点，两块板都需支持唱片机。歌单和播放页都可切歌和暂停。歌单里转旋钮选歌、按一下播放。播放页里转旋钮切歌、按一下暂停或继续。控制中心的音乐卡片也可以暂停和继续。
+
+```sh
+./esp.sh songs preview "$HOME/Music/歌曲.flac"    # 在 Mac 试听转码后的开头 30 秒
+./esp.sh songs add "$HOME/Music/歌曲.flac"        # 读取内嵌歌名、歌手与封面并上传
+./esp.sh songs list                              # 查看曲序、时长和歌曲 ID
+./esp.sh play lib                                # 让主板重新读取曲库
+./esp.sh play 1                                  # 播放第一首
+./esp.sh play pause                              # 也支持 resume、next、prev、stop
+./esp.sh songs rm <id>                           # 从曲库删除指定曲目
+```
+
+`songs add` 支持一次传多个 FLAC。可用 `--cover 图片` 为单曲指定封面，或加 `--no-cover` 跳过封面。歌单最多 8 首。歌曲在 Mac 转为 22.05 kHz 单声道 IMA ADPCM，通过 SSH 存在 hub 的私有曲库里。主板凭设备令牌下载并转发，副板的 PSRAM 保留一首（最多 6 MiB，约 9 分钟），断电清空。
+
+曲目按顺序循环。睡眠和番茄钟结束时会暂停，手动继续即可。勿扰与夜间模式下仍可听歌，音量和静音即时生效。两块板开始 OTA 时都会停止播放。
 
 ## Muse 提醒
 
@@ -495,7 +516,7 @@ build-sim/dash_sfx_preview build-sim/kiki-sfx-preview.wav
 | 模块 | 引脚 → ESP32-S3 |
 |---|---|
 | 2.8" ILI9341V 屏 | VCC→**5Vin**（先短接 IN-OUT 焊盘，见下方「屏幕供电」）、GND→GND、SCK→12、MOSI(SDI)→11、CS→10、DC(RS)→9、RST→8、BL(LED)→7；MISO(SDO) 不用接 |
-| FT6336G 触摸 | SDA→15、SCL→16、INT→17、RST→18 |
+| FT6336G 触摸 | CTP_SDA、CTP_SCL 经双向 I²C 电平转换后分别接 GPIO15、GPIO16。CTP_INT→17、CTP_RST→18 |
 | SHT3x 温湿度（SHT30/31/35） | VCC→**3V3**、GND→GND、SDA→**13**、SCL→**14**；独立 I²C，自动识别 0x44 / 0x45 |
 | KY-016 RGB | R→4、G→5、B→6、−→GND（共阴极，无单独 VCC） |
 | EC11 旋钮 | CLK→1、DT→2、SW→42、+→**3V3**、GND→GND（都在右排针，挨着 GND） |
@@ -562,9 +583,8 @@ build-sim/dash_sfx_preview build-sim/kiki-sfx-preview.wav
 
 **屏幕供电**
 - 屏幕 VCC 接 `5Vin`。这块开发板的 `5Vin` 默认**只进不出**，要先用焊锡短接正面的 `IN-OUT` 焊盘（RGB 灯旁边），它才会对外输出 USB 的 5V。短接后，插着 USB 时不要再从 5Vin 接别的电源。
-- 按模块原理图（LCDwiki MSP2833/MSP2834），背光由模块自带的 XC6206 稳压到 3.3V，接 5V 时背光更稳，也不占主板 3V3 稳压芯片的电流。代价是：触摸的 CTP_SDA / CTP_SCL 经 BSS138 电平转换，用 10K 上拉到 VCC，所以这两根线空闲时是 5V。电流只有零点几毫安，能用，但超出了 ESP32 引脚的规格。
-- **焊上之后，5Vin 就一直带 5V，而它夹在 GPIO14（温湿度 SCL）和 GND 中间。** 插拔任何线前都要断电；14 号脚和 5Vin 的线用热熔胶固定；5Vin 和 GND 之间不能连锡或碰线。旧主板很可能就是带电插 14 号脚时线头碰到 5Vin 坏掉的。
-- 屏幕 VCC 改回 3V3 也能用（背光可能偶尔轻微闪烁），这时就不必短接 IN-OUT。
+- 模块自带的 XC6206 给背光提供 3.3V。排针侧的 CTP_SDA、CTP_SCL 各经 10 kΩ 上拉到屏幕 VCC，屏幕用 5V 时这两根线要经过双向 I²C 电平转换。模块的 HV 侧接屏幕的 5V 和 CTP 两线，LV 侧接开发板的 3V3、GPIO15 和 GPIO16，两侧共地。用杜邦线接屏幕时也按这个方式接。 [LCDwiki 模块原理图](https://www.lcdwiki.com/res/MSP2833_MSP2834/2.8inch_SPI_Module_MSP2833_MSP2834_Schematic.pdf)
+- 短接后，USB 供电时 `5Vin` 带电，位置在 GPIO14（温湿度 SCL）和 GND 中间。插拔和焊接前先断电，清除相邻焊盘间的连锡。旧板的故障原因尚未查明。
 
 **屏幕调整**（`./esp.sh lcd`，改完立即生效，存在板子里）
 
@@ -581,6 +601,80 @@ build-sim/dash_sfx_preview build-sim/kiki-sfx-preview.wav
 | 背光一跳一跳（3V3 供电时） | Wi-Fi 省电默认已关；`./esp.sh wifips on` 可重新打开做对比 |
 
 同一个命令再执行一次就是关掉。`./esp.sh mirror` 照常可用，屏幕和 Mac 窗口同时显示，两边都能点。
+
+## 底板（嘉立创打样）
+
+主板和副板共用 v2 底板（64.6 × 75.6 mm，双层，全直插件）。开发板插在排母上，外设通过带定位的 JST-XH 2.50 mm 插座连接。按用途装对应的零件。
+
+| 插座 | 引脚（丝印） | 主板 | 副板 |
+|---|---|---|---|
+| 开发板排母 1×22 ×2 | 天线朝左、USB 朝右 | 焊 | 焊 |
+| SCREEN（XH 14P） | VCC(5V) GND CS RST RS SDI SCK LED SDO TSCL TRST TSDA TINT SDCS，与屏幕 2.54 mm 排针同序。SDO、SDCS 空接 | 焊 | — |
+| TOUCH（XH 7P）及 R1、R2 | 3V3 GND LSDA LSCL HSDA HSCL 5V。R1、R2 各 4.7 kΩ | 焊 | — |
+| RGB（XH 4P） | R G B GND | 焊 | — |
+| KNOB（XH 5P） | CLK DT SW 3V3 GND | 焊 | — |
+| SHT30（XH 4P） | 3V3 GND SCL SDA | 焊 | 焊 |
+| LD2402（XH 3P） | 3V3 GND T | 可选 | 焊 |
+| MAX98357A（排母 1×7） | LRC BCLK DIN GAIN SD GND VIN。模块直接插上，喇叭接模块端子 | — | 焊 |
+
+- RGB 和功放共用 GPIO4/5/6，一块板只焊其中一个。
+- 屏幕和功放的 5V 取自开发板的 `5Vin`。通电前确认各自的 `IN-OUT` 焊盘已短接，并在接上外设前测量 `5Vin` 对 GND。
+- 开发板天线朝左、USB 朝右。USB 上方的绝缘挡桥拦住反插时伸向 USB 侧的天线端。底板 `J3-21`、`J3-22` 的排母孔电气悬空，避免反插时开发板的两个 3V3 针在这里接地。
+
+### 触摸电平转换线束
+
+选用预装 BSS138 的双向 I²C 转换小板，左右两侧每路各有 10 kΩ 上拉。按下表把一条短的 7 芯 JST-XH 线束焊到模块，未用的通道留空。小板用绝缘固定胶座装在主板空着的功放区，避开功放排母焊盘，并给线束留出弯曲余量。
+
+| TOUCH 针号 | 底板丝印 | BSS138 模块焊盘 |
+|---|---|---|
+| 1 | 3V3 | LV 电源 |
+| 2 | GND | 公共 GND |
+| 3 | LSDA | 通道 1 低压端 |
+| 4 | LSCL | 通道 2 低压端 |
+| 5 | HSDA | 通道 1 高压端 |
+| 6 | HSCL | 通道 2 高压端 |
+| 7 | 5V | HV 电源 |
+
+### 生成和核对
+
+运行 `hardware/carrier/build.sh`，需要装在 `/Applications/KiCad` 的 KiCad 10 和带 numpy 的 python3。脚本摆放、布线、两面铺 GND，再核对焊盘和孔位。DRC 要求 0 错误、0 警告、0 未连接。产物在 `hardware/carrier/out/`。
+
+| 文件 | 用途 |
+|---|---|
+| `kiki_carrier_jlc.zip` | 七个 Gerber 层、独立的 PTH 镀铜孔和 NPTH 非镀铜孔文件 |
+| `render_top.png` / `render_bottom.png` | 正反面效果图 |
+| `fit_check_1to1.pdf` | 两排插针、安装孔和挡桥的 1:1 对照图，右侧可裁出挡桥纸样 |
+
+引脚、位置和丝印都只在 `board_spec.py` 里改。
+
+**下单前**
+
+1. 按「实际大小 / 100%」打印对照图，用尺确认图上的 50 mm 校准线。两块开发板的排针都应落在图上的 22 孔两排，排中心距为 25.4 mm。
+2. 按纸样核对挡桥和实际 USB 插头。用 35 × 5 × 2 mm 的绝缘板条，两端各钻一个 Ø2.2 mm 孔，孔中心距 30 mm。用两根 20 mm M2 尼龙柱让板条下表面高出底板 20 mm。正插时两个 USB 插头都能从下方插入，反插时天线先碰到挡桥，针尖尚未进入排母。装配核对全程断电。
+3. 核对功放实物的针序为 LRC、BCLK、DIN、GAIN、SD、GND、VIN，扬声器端子朝板外。核对后上传 zip，在嘉立创预览里查看 v2 丝印和六个非镀铜孔，选择双层、1.6 mm 板厚。如指定订单号位置，使用背面的 `JLCJLCJLCJLC` 标记。
+
+**购物清单**（两块板合计）
+
+| 零件 | 数量 |
+|---|---|
+| 2.54 mm 单排直针排母 1×22（高 8.5 mm） | 4 |
+| 2.54 mm 单排直针排母 1×7 | 1 |
+| JST-XH 2.50 mm 直针插座 14P / 7P / 5P / 4P / 3P | 1 / 1 / 1 / 3 / 1 |
+| JST-XH 2.50 mm 转 2.54 mm 杜邦母头成品线 14P / 5P / 4P / 3P | 1 / 1 / 3 / 1 |
+| 预装 BSS138 的双向 I²C 小板及单头 JST-XH 7P 短线束 | 各 1 |
+| 4.7 kΩ、1/4 W 轴向电阻，安装孔距 7.62 mm | 2 |
+| 20 mm M2 尼龙柱及配套螺钉 | 4 套 |
+| 35 × 5 × 2 mm 绝缘挡桥板条 | 2 |
+| M3 铜柱或尼龙柱加螺丝 | 8 套 |
+
+杜邦那头按模块丝印插，可以套热缩管或点胶固定。
+
+**组装**
+
+1. 先装排母和挡桥。在插开发板前，用万用表确认 5V、3V3 对地均无短路。按天线和 USB 丝印插好开发板，空板通电确认两路电源。
+2. 主板断电后装 TOUCH、R1、R2 和转换模块，再接屏幕。通电确认 LSDA、LSCL 空闲电压约为 3.3V，再验证现有 400 kHz 触摸通信、刷屏和翻页。有示波器时同时检查触摸线的电压和边沿。随后逐个接 RGB、旋钮和温湿度模块。
+3. 副板依次接温湿度、雷达和功放。运行 `./esp.sh ext tone` 确认扬声器能播放测试音。
+4. 插拔每个外设前先拔 USB。装齐后用 `./esp.sh dash` 和 `./esp.sh devlog` 核对外设状态和启动记录。
 
 ## 故障记录（黑屏、反复重启）
 

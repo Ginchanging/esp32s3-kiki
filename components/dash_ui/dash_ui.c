@@ -707,7 +707,7 @@ static void show_tool_view(void)
     lv_obj_set_scrollable(ui.tv, ui.tool == DASH_TOOL_NONE);
     if (ui.tool == DASH_TOOL_SIT) dash_sit_ui_update(&ui.sit_status);
     if (ui.tool == DASH_TOOL_WIFI) dash_wifi_ui_update(&ui.wifi_status);
-    if (ui.tool == DASH_TOOL_MUSIC && ui.have_last) dash_music_ui_update(&ui.last.music, ui.last_now);
+    if (ui.tool == DASH_TOOL_MUSIC && ui.have_last) dash_music_ui_update(&ui.last.music, &ui.last.player, ui.last_now);
 }
 
 static void select_tool(dash_tool_t tool)
@@ -2719,12 +2719,15 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
     dash_health_ui_update(&ui.last.health, now, st->clock_valid);
     int64_t sky_now = routine_now();
     if (ui.debug_night == 1) sky_now += (23 - ((sky_now + DASH_TZ_OFFSET_S)/3600)%24)*3600;
-    if (ui.tool == DASH_TOOL_MUSIC) dash_music_ui_update(&ui.last.music, now);
+    if (ui.tool == DASH_TOOL_MUSIC) dash_music_ui_update(&ui.last.music, &ui.last.player, now);
     dash_sign_ui_tick();
     dash_cc_ui_update(&ui.last, now);
     dash_clock_ui_update(&ui.last, now, ui.night);
     dash_ota_ui_update(&st->ota);
-    if (focus_finished) play_ui_sfx(DASH_SFX_POMO_DONE);
+    if (focus_finished) {
+        if (ui.last.music.src == DASH_MUSIC_SRC_KIKI) dash_music_ui_player(DASH_PLAYER_PAUSE, -1);
+        play_ui_sfx(DASH_SFX_POMO_DONE);
+    }
     sit_sync();
     if (dash_ota_ui_active()) {
         knob_cancel_clicks();
@@ -2827,6 +2830,7 @@ static void focus_changed(dash_focus_t mode, bool by_hand)
         ui.sleep_awake_until = 0;
     }
     if (ui.top_moon.img) show(ui.top_moon.img, mode != DASH_FOCUS_OFF);
+    if (mode == DASH_FOCUS_SLEEP) dash_music_ui_player(DASH_PLAYER_PAUSE, -1); /* no record in the dark */
     sleep_sync();
     sit_sync();
 }
@@ -3434,7 +3438,7 @@ static void knob_click(void)
         else if (ui.tool == DASH_TOOL_POMODORO) dash_ui_pomo_toggle();
         else if (ui.tool == DASH_TOOL_ARCADE) dash_arcade_ui_click();
         else if (ui.tool == DASH_TOOL_SIGN) dash_sign_ui_click();
-        else if (ui.tool == DASH_TOOL_MUSIC && dash_music_ui_click()) return; /* full screen in / out */
+        else if (ui.tool == DASH_TOOL_MUSIC && dash_music_ui_click()) return; /* list, play/pause, full screen */
         else if (ui.tool == DASH_TOOL_WIFI && dash_spectrum_ui_back()) return;
         else select_tool(DASH_TOOL_NONE);
         return;
@@ -3522,6 +3526,7 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
             else if (ui.tool == DASH_TOOL_HEALTH) dash_health_ui_step(steps);
             else if (ui.tool == DASH_TOOL_ARCADE) dash_arcade_ui_turn(steps);
             else if (ui.tool == DASH_TOOL_SIGN) dash_sign_ui_turn(steps);
+            else if (ui.tool == DASH_TOOL_MUSIC) dash_music_ui_turn(steps);
             else if (ui.tool == DASH_TOOL_WIFI) {
                 if (dash_spectrum_ui_is_open()) dash_spectrum_ui_turn(steps);
                 else dash_ui_open_spectrum();

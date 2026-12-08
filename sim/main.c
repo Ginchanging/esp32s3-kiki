@@ -18,6 +18,7 @@
  *         in Wifi, turn to open Spectrum and select channels; click to go back
  *   g     Now Playing on/off                      z       cycle the status sign (Tools > Status)
  *   G     labelled demo cover on/off (tap the music stage for the full-screen player)
+ *   j     Kiki's records: play / pause the demo list on the (pretend) extension speaker
  *   down / up  open / close the control center   ([ ] = volume, { } = brightness while open)
  *   o     focus: off -> quiet -> sleep (screen off; a click or key lights it for 30 s)
  *   O     full-screen clock on/off (<- / -> or [ / ] cycles styles while open)
@@ -33,6 +34,8 @@
  *            [--music "title - artist" | '{"p":1,"t":...}']  (Now Playing, as pushed to kikimusic)
  *            [--cover demo|file.rgb565]  (its cover: labelled demo, or 200x200 RGB565 from
  *                                         scripts/now_playing.py --save-cover)
+ *            [--player demo|empty|wait|fail|none|old|playing:N|paused:N|loading:N]
+ *                                     (Kiki's records: demo list, speaker state; N = 1-based song)
  *            [--sign dnd|onair|brb|sleep|custom:<text>]      (full-screen status sign)
  *            [--mi-done]              (Mi Home washer-done message + popup)
  *            [--diary day|week]       (Kiki's diary + popup)
@@ -84,6 +87,7 @@ static const char *const sfx_names[DASH_SFX_COUNT] = {
 static const char *music_arg, *sign_arg; /* --music "title - artist", --sign dnd | custom:<text> */
 static const char *cover_arg;            /* --cover demo | file.rgb565 */
 static bool sim_spectrum;                /* --spectrum opens Wifi > Spectrum */
+static const char *player_arg;           /* --player: Kiki's records */
 
 static void sim_sfx(dash_sfx_t sfx)
 {
@@ -304,6 +308,14 @@ static void apply_sim_section(const char *json, size_t len)
     const cJSON *sim = cJSON_GetObjectItemCaseSensitive(root, "_sim");
     apply_sit_fixture(cJSON_GetObjectItemCaseSensitive(sim, "sit"));
     if (cJSON_IsObject(sim)) {
+        const cJSON *records = cJSON_GetObjectItemCaseSensitive(sim, "player");
+        if (cJSON_IsObject(records)) {
+            char *library = cJSON_PrintUnformatted(records);
+            if (library) {
+                dash_player_parse_library(&state.player, NULL, library, strlen(library));
+                cJSON_free(library);
+            }
+        }
         const cJSON *v;
         if ((v = cJSON_GetObjectItemCaseSensitive(sim, "now")) && cJSON_IsNumber(v)) {
             fixture_now = (int64_t)v->valuedouble;
@@ -799,9 +811,130 @@ static bool write_bmp(const char *path, int scale)
 static void apply_music(const char *text, int64_t now)
 {
     int64_t ts;
-    if (text && !dash_music_parse(text, strlen(text), now, &state.music, &ts)) {
+    if (text && !dash_music_parse(text, strlen(text), now, &state.mac_music, &ts)) {
         fprintf(stderr, "--music: not a Now Playing payload\n");
     }
+    dash_player_now_playing(&state.player, &state.mac_music, &state.music);
+}
+
+/* ------------------------------------------------------------ Kiki's records (pretend speaker) */
+
+/* Made-up songs: the repository never names or holds real ones. */
+static const struct { const char *title, *artist; int seconds; } demo_records[] = {
+    {"晨光 (Demo)", "Kiki Band", 214},
+    {"Night Ferry (Demo)", "Kiki Band", 251},
+    {"一首名字很长很长的示例歌曲，用来看截断 (Demo)", "示例歌手", 305},
+    {"Paper Moon (Demo)", "Kiki Band", 188},
+};
+
+static void sim_player_publish(int64_t now)
+{
+    state.player.updated_at = now;
+    dash_player_now_playing(&state.player, &state.mac_music, &state.music);
+}
+
+/* The library JSON the hub would send, through the board's parser. */
+static void sim_player_library(bool empty)
+{
+    char json[2048];
+    int n = snprintf(json, sizeof(json), "{\"v\":1,\"tracks\":[");
+    for (size_t i = 0; !empty && i < sizeof(demo_records) / sizeof(demo_records[0]); ++i) {
+        n += snprintf(json + n, sizeof(json) - (size_t)n,
+                      "%s{\"id\":\"%016zx\",\"h\":\"%016zx%048d\",\"t\":\"%s\",\"a\":\"%s\",\"d\":%d,"
+                      "\"n\":2800000,\"c\":\"\"}",
+                      i ? "," : "", i + 1, i + 1, 0, demo_records[i].title, demo_records[i].artist,
+                      demo_records[i].seconds);
+    }
+    snprintf(json + n, sizeof(json) - (size_t)n, "]}");
+    dash_player_parse_library(&state.player, NULL, json, strlen(json));
+}
+
+static void sim_player_hold(int index, dash_play_state_t s, uint32_t pos_ms)
+{
+    dash_player_t *p = &state.player;
+    if (index < 0 || index >= p->count) return;
+    p->current = (int8_t)index;
+    snprintf(p->speaker_id, sizeof(p->speaker_id), "%s", p->tracks[index].id);
+    p->state = (uint8_t)s;
+    p->pos_ms = pos_ms;
+    p->dur_ms = p->tracks[index].duration_s * 1000u;
+    p->loaded_pct = s == DASH_PLAY_LOADING ? 37 : 100;
+}
+
+static void sim_player_refresh(void *arg)
+{
+    (void)arg;
+    dash_ui_update(&state, sim_now());
+}
+
+/* What the board's app_player.c would make of a request, instantly. Like the board, the UI
+ * hears about it on its next update, never inside the tap that asked. */
+static void sim_player_cb(dash_player_action_t action, int track)
+{
+    printf("[sim] player action=%d track=%d\n", (int)action, track);
+    dash_player_t *p = &state.player;
+    const int shown = dash_player_shown(p);
+    const dash_play_state_t s = dash_player_shown_state(p);
+    const bool engaged = dash_player_engaged(p);
+    if (p->link != DASH_PLAYER_READY && action != DASH_PLAYER_PAUSE && action != DASH_PLAYER_STOP) return;
+    switch (action) {
+    case DASH_PLAYER_PLAY:
+        if (track == shown && engaged && s == DASH_PLAY_PAUSED) p->state = DASH_PLAY_PLAYING;
+        else if (!(track == shown && engaged)) sim_player_hold(track, DASH_PLAY_PLAYING, 0);
+        break;
+    case DASH_PLAYER_TOGGLE:
+        if (engaged) p->state = s == DASH_PLAY_PAUSED ? DASH_PLAY_PLAYING : DASH_PLAY_PAUSED;
+        else sim_player_hold(track >= 0 ? track : shown >= 0 ? shown : 0, DASH_PLAY_PLAYING, 0);
+        break;
+    case DASH_PLAYER_NEXT:
+    case DASH_PLAYER_PREV:
+        sim_player_hold(dash_player_step(p, shown, action == DASH_PLAYER_NEXT ? 1 : -1), DASH_PLAY_PLAYING, 0);
+        break;
+    case DASH_PLAYER_PAUSE:
+        if (engaged) p->state = DASH_PLAY_PAUSED;
+        break;
+    case DASH_PLAYER_STOP:
+        p->state = DASH_PLAY_IDLE;
+        break;
+    default:
+        return;
+    }
+    sim_player_publish(sim_now());
+    lv_async_call(sim_player_refresh, NULL);
+}
+
+/* Interactive only: the pretend speaker moves on, and the list repeats. */
+static void sim_player_tick(lv_timer_t *t)
+{
+    (void)t;
+    dash_player_t *p = &state.player;
+    if (p->state != DASH_PLAY_PLAYING || p->current < 0) return;
+    p->pos_ms += 1000;
+    if (p->pos_ms >= p->dur_ms) sim_player_hold(dash_player_step(p, p->current, 1), DASH_PLAY_PLAYING, 0);
+    sim_player_publish(sim_now());
+    dash_ui_update(&state, sim_now());
+}
+
+/* --player, after the fixture: the demo list and the speaker's state. */
+static void sim_player_setup(void)
+{
+    const char *a = player_arg ? player_arg : "demo";
+    const bool empty = !strcmp(a, "empty"), waiting = !strcmp(a, "wait"), failed = !strcmp(a, "fail");
+    if (empty || waiting || failed) dash_player_init(&state.player);
+    state.player.link = state.ext_link ? DASH_PLAYER_READY : DASH_PLAYER_NO_SPEAKER;
+    state.player.lib_failed = failed;
+    if (!waiting && !failed && !state.player.lib_ok) sim_player_library(empty);
+    if (!strcmp(a, "none")) state.player.link = DASH_PLAYER_NO_SPEAKER;
+    if (!strcmp(a, "old")) state.player.link = DASH_PLAYER_OLD_SPEAKER;
+    const char *colon = strchr(a, ':');
+    if (colon) {
+        int index = atoi(colon + 1) - 1;
+        dash_play_state_t s = !strncmp(a, "paused", 6) ? DASH_PLAY_PAUSED
+                              : !strncmp(a, "loading", 7) ? DASH_PLAY_LOADING : DASH_PLAY_PLAYING;
+        state.player.link = DASH_PLAYER_READY;
+        sim_player_hold(index, s, s == DASH_PLAY_LOADING ? 0 : 63000);
+    }
+    sim_player_publish(sim_now());
 }
 
 /* The cover of the current song: the labelled demo, or a file the Mac script saved. */
@@ -828,6 +961,8 @@ static void apply_cover(const char *arg)
 static void select_initial_view(int page, dash_tool_t tool)
 {
     dash_ui_set_sfx_cb(sim_sfx);
+    dash_ui_set_player_cb(sim_player_cb);
+    sim_player_setup();
     dash_ui_set_arcade_save_cb(sim_arcade_save);
     dash_ui_set_volume_cb(sim_volume_cb);
     dash_ui_set_brightness_cb(sim_brightness_cb);
@@ -1063,6 +1198,7 @@ static void select_fixture(int i)
     }
     fixture_index = i;
     if (!load_fixture(fixture_paths[i])) return;
+    sim_player_setup();
     dash_ui_set_sit_status(&fixture_sit);
     new_events_to_popups();
     dash_ui_update(&state, sim_now());
@@ -1135,10 +1271,14 @@ static void key_cb(lv_event_t *e)
     case 'Y': write_diary(true); return;
     case 'g': { /* Now Playing on/off (as the Mac script would push it) */
         static const char *const demo = "{\"v\":1,\"p\":1,\"t\":\"晴天\",\"a\":\"周杰伦\",\"s\":\"mac\",\"d\":269,\"e\":42}";
-        apply_music(dash_music_active(&state.music, sim_now(), NULL) ? "{\"v\":1,\"p\":0}" : demo, sim_now());
+        apply_music(dash_music_active(&state.mac_music, sim_now(), NULL) ? "{\"v\":1,\"p\":0}" : demo, sim_now());
         dash_ui_update(&state, sim_now());
         return;
     }
+    case 'j': /* Kiki's records: play / pause */
+        sim_player_cb(DASH_PLAYER_TOGGLE, -1);
+        dash_ui_update(&state, sim_now());
+        return;
     case 'G': { /* labelled demo cover on/off */
         static bool demo_cover;
         demo_cover = !demo_cover;
@@ -1342,6 +1482,7 @@ static int run_interactive(const char *fixture, int page, dash_tool_t tool, dash
     select_initial_view(page, tool);
     dash_ui_update(&state, sim_now());
     lv_timer_create(spectrum_tick, SPEC_STEP_MS, NULL);
+    lv_timer_create(sim_player_tick, 1000, NULL);
     if (sim_focus > 0) dash_ui_focus_choose((dash_focus_t)sim_focus);
     if (sim_cc) dash_ui_cc_show(true);
     if (sim_clock >= 0) {
@@ -1417,6 +1558,8 @@ int main(int argc, char **argv)
             music_arg = v, ++i;
         } else if (!strcmp(a, "--cover") && v) {
             cover_arg = v, ++i;
+        } else if (!strcmp(a, "--player") && v) {
+            player_arg = v, ++i;
         } else if (!strcmp(a, "--sign") && v) {
             sign_arg = v, ++i;
         } else if (!strcmp(a, "--scale") && v) {

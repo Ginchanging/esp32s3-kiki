@@ -43,3 +43,20 @@ __pycache__/
 compile_commands.json
 *.swp
 *~
+
+# KiCad carrier board: build outputs (hardware/carrier/build.sh) and local KiCad state
+/hardware/carrier/out/
+*.kicad_prl
+*-backups/
+fp-info-cache
+
+# Kiki's records: songs are the user's own and live only on the hub (scripts/music_lib.py).
+# tests/data/adpcm_sine440.wav is a synthetic test tone and stays tracked.
+/music/
+*.flac
+*.m4a
+*.mp3
+*.aif
+*.aiff
+*.wav
+!/tests/data/adpcm_sine440.wav

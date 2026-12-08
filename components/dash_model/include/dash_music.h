@@ -26,6 +26,7 @@ typedef enum {
     DASH_MUSIC_SRC_MAC,
     DASH_MUSIC_SRC_IPHONE,
     DASH_MUSIC_SRC_OTHER,
+    DASH_MUSIC_SRC_KIKI, /* Kiki's records on the extension's speaker (dash_player.h) */
 } dash_music_src_t;
 
 typedef struct {

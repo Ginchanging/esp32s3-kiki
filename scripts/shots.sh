@@ -62,6 +62,18 @@ shot "fun_music_full_cover_en" --fixture "$FX/1_ok.json" --tool music --lang en 
 shot "fun_music_full_vinyl" --fixture "$FX/1_ok.json" --tool music --music "$SONG" --swipe "$STAGE" --ms 300
 shot "fun_music_full_vinyl_paused_en" --fixture "$FX/1_ok.json" --tool music --lang en --swipe "$STAGE" \
   --music '{"v":1,"p":0,"t":"Lemon","a":"米津玄师","s":"mac","d":256,"e":101}'
+# Kiki's records (made-up demo songs): the list, the speaker's song and its states
+PILL="tap:197,40,1;wait:300"  # 唱片 / 正在听
+shot "fun_records_list" --fixture "$FX/1_ok.json" --tool music --player demo
+shot "fun_records_playing" --fixture "$FX/1_ok.json" --tool music --player playing:3 --ms 300
+shot "fun_records_list_playing" --fixture "$FX/1_ok.json" --tool music --player playing:2 --swipe "$PILL"
+shot "fun_records_loading" --fixture "$FX/1_ok.json" --tool music --player loading:2
+shot "fun_records_paused_en" --fixture "$FX/1_ok.json" --tool music --lang en --player paused:1
+shot "fun_records_knob" --fixture "$FX/1_ok.json" --tool music --player demo --knob 'turn:2;wait:100'
+shot "fun_records_no_speaker" --fixture "$FX/1_ok.json" --tool music --player none
+shot "fun_records_old_ext_en" --fixture "$FX/1_ok.json" --tool music --lang en --player old
+shot "fun_records_empty" --fixture "$FX/1_ok.json" --tool music --player empty
+shot "fun_records_cc" --fixture "$FX/1_ok.json" --cc --player playing:1
 shot "fun_fish_ready" --fixture "$FX/1_ok.json" --tool arcade --knob 'click;wait:500'
 shot "fun_fish_play" --fixture "$FX/1_ok.json" --tool arcade --knob 'click;wait:500;click;wait:3500;turn:4;wait:800'
 shot "fun_fish_play_en" --fixture "$FX/1_ok.json" --tool arcade --lang en --knob 'click;wait:500;click;wait:2500'

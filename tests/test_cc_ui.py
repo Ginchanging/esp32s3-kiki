@@ -112,6 +112,13 @@ def main():
         _, out = run("--swipe", f"{OPEN};{MUSIC};wait:100")
         assert "wait 100 ms page=0 tool=none cc=1" in out, out
 
+        record = ("--cc", "--player", "playing:1")
+        paused, out = run(*record, "--swipe", "wait:300;tap:185,60,1;wait:100")
+        assert "[sim] player action=2 track=-1" in out and "page=0 tool=none cc=1" in out, out
+        assert paused == run("--cc", "--player", "paused:1")[0]
+        _, out = run(*record, "--swipe", f"wait:300;{MUSIC};wait:100")
+        assert "wait 100 ms page=3 tool=music cc=0" in out, out
+
         # Focus: the tile opens the list, the arrow comes back, the knob walks and picks rows.
         listed, out = run("--swipe", f"{OPEN};{FOCUS}")
         assert "cc 1 -> 1" in out and listed not in frames, out

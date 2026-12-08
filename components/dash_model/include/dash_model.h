@@ -16,6 +16,7 @@
 #include "dash_health.h"
 #include "dash_idle.h"
 #include "dash_music.h"
+#include "dash_player.h"
 #include "dash_focus.h"
 
 #ifdef __cplusplus
@@ -234,7 +235,11 @@ typedef struct {
     bool sensor_valid;
     float temp_c, humidity;
     bool ext_link;      /* on the extension's hotspot and its speaker answered recently */
-    dash_music_t music; /* Now Playing from the Bemfa topic kikimusic; never a mailbox message */
+    /* Now Playing: the speaker's record while one is engaged, else mac_music
+     * (dash_player_now_playing). Never a mailbox message. */
+    dash_music_t music;
+    dash_music_t mac_music; /* the last kikimusic push (Bemfa) */
+    dash_player_t player;   /* Kiki's records: hub library + the extension's speaker */
 
     /* --- Muse alerts, newest first --- */
     int muse_count;

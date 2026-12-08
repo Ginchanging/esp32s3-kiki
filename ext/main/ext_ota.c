@@ -14,6 +14,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "ext_ota.h"
+#include "ext_music.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "kiki_ext_wifi_auth.h"
@@ -210,6 +211,7 @@ static bool receive(int fd)
     } else if (!memcmp(head->elf_sha256, running_elf(), 32)) {
         status = KIKI_EXT_OTA_SAME;
     }
+    if (status == KIKI_EXT_OTA_OK) ext_music_ota(true);
     reply(fd, challenge, status);
     if (status != KIKI_EXT_OTA_OK) return false;
 
@@ -260,6 +262,7 @@ static bool receive(int fd)
         status = KIKI_EXT_OTA_FLASH;
     }
     if (begun) esp_ota_abort(handle);
+    if (status != KIKI_EXT_OTA_OK) ext_music_ota(false);
     reply(fd, challenge, status);
     printf(PREFIX "ext_ota received status=%lu\n", (unsigned long)status);
     return status == KIKI_EXT_OTA_OK;

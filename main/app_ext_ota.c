@@ -448,6 +448,7 @@ void app_ext_ota_poll(const char *token, char *scratch, int capacity)
     set_phase(DASH_EXT_OTA_DOWNLOADING, "");
     xSemaphoreGive(lock);
     cJSON_Delete(root);
+    app_player_request(DASH_PLAYER_STOP, -1);
 
     const char *failure = report(token, "downloading", "", scratch, capacity) == 200 ? NULL : "task_unavailable";
     uint8_t *image = failure ? NULL : heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);

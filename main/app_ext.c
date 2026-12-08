@@ -58,7 +58,7 @@ void app_ext_init(void)
     ESP_ERROR_CHECK(esp_read_mac(main_mac, ESP_MAC_WIFI_STA));
 }
 
-static int open_gateway(void)
+int app_ext_open_gateway(void)
 {
     uint32_t address = atomic_load(&gateway);
     if (!campus_net_uses_hotspot() || !campus_net_online() || address != inet_addr(KIKI_EXT_IP)) return -1;
@@ -116,7 +116,7 @@ bool app_ext_pause_upstream(void)
             rejoined = true;
             if (!campus_net_rejoin_hotspot()) break;
         }
-        int fd = open_gateway();
+        int fd = app_ext_open_gateway();
         if (fd >= 0) {
             if (!sent) sent = wifi_control(fd, KIKI_EXT_WIFI_PAUSE);
             kiki_ext_wifi_reply_t reply;
@@ -339,7 +339,7 @@ static void hotspot_alerts(const kiki_ext_wifi_reply_t *reply)
 /* KEXI: which firmware the extension runs. Old firmware never answers. */
 static void poll_info(bool sensor_ok)
 {
-    int fd = open_gateway();
+    int fd = app_ext_open_gateway();
     if (fd < 0) return;
     const kiki_ext_request_t request = {
         .magic = htonl(KIKI_EXT_INFO_MAGIC), .nonce = esp_random(), .command = 0,
@@ -363,7 +363,7 @@ static void poll_wifi(void)
 {
     if (campus_net_route_pending()) return;
     unsigned generation = atomic_load(&link_generation);
-    int fd = open_gateway();
+    int fd = app_ext_open_gateway();
     if (fd < 0) return;
     static kiki_ext_wifi_reply_t reply; /* only the extension task polls; keeps 400 B off its stack */
     if (wifi_exchange(fd, KIKI_EXT_WIFI_STATUS, NULL, &reply) &&
@@ -465,9 +465,15 @@ static void consume_reply(ext_reports_t *reports, const kiki_ext_reply_t *reply,
     }
 }
 
+void app_ext_wake(void)
+{
+    if (ext_task_handle) xTaskNotifyGive(ext_task_handle);
+}
+
 void app_ext_play_sfx(int sfx)
 {
     if (sfx <= DASH_SFX_NONE || sfx >= DASH_SFX_COUNT || !ext_task_handle) return;
+    if (sfx == DASH_SFX_POMO_DONE) app_player_chime(); /* the extension pauses a record for it too */
     unsigned pending = atomic_load(&pending_sfx);
     do {
         if (pending == DASH_SFX_POMO_DONE && sfx != DASH_SFX_POMO_DONE) return;
@@ -520,6 +526,8 @@ void app_ext_task(void *arg)
         /* Sounds go out as soon as they are asked for; the 200 ms poll cycle keeps its pace. */
         send_volume(fd);
         send_sfx(fd);
+        app_player_ext_tick(false, remote && atomic_load(&gateway) && campus_net_online() && !campus_net_route_pending(),
+                            speaker);
         uint64_t cycle_now = esp_timer_get_time() / 1000;
         if (cycle_now < next_cycle) {
             TickType_t wait = pdMS_TO_TICKS(next_cycle - cycle_now);
@@ -547,7 +555,7 @@ void app_ext_task(void *arg)
             if (fd >= 0) close(fd);
             fd = -1;
         } else if (fd < 0) {
-            fd = open_gateway();
+            fd = app_ext_open_gateway();
         }
         if (fd >= 0) {
             uint64_t sent = esp_timer_get_time() / 1000;
@@ -605,6 +613,8 @@ void app_ext_task(void *arg)
             link_up_ms = 0;
         }
         if (remote) app_sensor_remote_poll(esp_timer_get_time() / 1000);
+        app_player_ext_tick(true, remote && atomic_load(&gateway) && campus_net_online() && !campus_net_route_pending(),
+                            speaker);
         next_cycle = esp_timer_get_time() / 1000 + 200; /* as before: 200 ms after the work */
     }
 }
@@ -623,10 +633,11 @@ bool app_ext_command(const char *line)
                atomic_load(&radar_gaps), atomic_load(&sfx_sent), atomic_load(&volume_pct),
                atomic_load(&volume_sent));
         app_ext_ota_print_status(CAMPUS_USB_PREFIX);
+        app_player_print_status(CAMPUS_USB_PREFIX);
         app_sensor_print_status(CAMPUS_USB_PREFIX);
         app_sit_print_status(CAMPUS_USB_PREFIX);
     } else if (!strcmp(line, "EXT TONE")) {
-        int fd = open_gateway();
+        int fd = app_ext_open_gateway();
         kiki_ext_reply_t reply;
         esp_err_t err = ESP_ERR_INVALID_STATE;
         if (fd >= 0) {
@@ -640,7 +651,7 @@ bool app_ext_command(const char *line)
         if (ok) app_ext_play_sfx(sfx);
         printf(CAMPUS_USB_PREFIX "ext_sfx queued=%d id=%d\n", ok, sfx);
     } else if (!strcmp(line, "EXT SONG")) {
-        int fd = open_gateway();
+        int fd = app_ext_open_gateway();
         kiki_ext_reply_t reply;
         esp_err_t err = ESP_ERR_INVALID_STATE;
         if (fd >= 0) {
