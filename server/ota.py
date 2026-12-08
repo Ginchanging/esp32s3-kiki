@@ -28,6 +28,7 @@ HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 DEVICE_ID = re.compile(r"[0-9a-f]{12}\Z")
 JOB_ID = re.compile(r"[0-9a-f]{32}\Z")
 TERMINAL = {"succeeded", "already_current", "failed", "rolled_back", "cancelled", "expired"}
+SEEN_SAVE_S = 600  # a device's last-check time is written at most this often
 # The main board updates itself; it also relays extension images over the hotspot.
 KINDS = {
     "main": {"project": "esp_dash", "prefix": "ota1-", "root": "/opt/esp-dash/firmware",
@@ -169,6 +170,8 @@ class OTAStore:
         now = int(time.time())
         with store_lock(self.root):
             s, active = self.state(), self.active()
+            previous = s["devices"].get(device["device"], {})
+            jobs_before = json.dumps(s["jobs"], sort_keys=True)
             s["devices"][device["device"]] = {**device, "seen": now}
             result = {"schema": 1, "update": None}
             if active.get("cancelled") and active.get("device") == device["device"]:
@@ -197,7 +200,12 @@ class OTAStore:
                                 else:
                                     result["update"] = {**manifest, "job_id": job_id,
                                                         "path": f'{self.image_prefix}{manifest["sha256"]}.bin'}
-            self.save(s)
+            # Boards check every 30 s. Write (and fsync) only when the device or a job
+            # changed, or to refresh "seen" every SEEN_SAVE_S; "seen" may lag by that much.
+            same_device = {k: v for k, v in previous.items() if k != "seen"} == device
+            seen_fresh = now - previous.get("seen", 0) < SEEN_SAVE_S
+            if not (same_device and seen_fresh and json.dumps(s["jobs"], sort_keys=True) == jobs_before):
+                self.save(s)
             return result
 
     def report(self, body):
