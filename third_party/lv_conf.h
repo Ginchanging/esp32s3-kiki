@@ -40,7 +40,12 @@
  *  - LV_STDLIB_RTTHREAD
  *  - LV_STDLIB_CUSTOM: Custom (implemented externally)
  */
+#if DASH_LV_SIM
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
+#else
+/* ESPdev firmware: main/app_lv_mem.c puts LVGL's heap in PSRAM first. */
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_CUSTOM
+#endif
 
 /** String functions source
  *  Possible values:
