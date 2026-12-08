@@ -28,7 +28,6 @@ void app_perf_hub_done(uint32_t ms, bool ok);
 void app_perf_lock_held(uint32_t us);
 void app_perf_print_window(void);
 void app_perf_print_status(const char *prefix);
-void app_lv_mem_print_status(const char *prefix); /* LVGL's live bytes, internal vs PSRAM */
 
 /* For non-DMA allocations. Use heap_caps_free() to release them. */
 void *app_malloc_prefer_psram(size_t size);
