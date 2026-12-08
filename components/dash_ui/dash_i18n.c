@@ -126,7 +126,6 @@ static const char *const table[S_COUNT][2] = {
     [S_ACT_CODE] = {"Coding alongside you", "陪你一起写代码"},
     [S_ACT_DINNER] = {"Dinner time!", "晚饭时间到！"},
     [S_ACT_FREE] = {"Taking it easy~", "歇一会儿～"},
-    [S_ACT_WASH] = {"Washing up for bed", "洗漱一下，准备睡觉"},
     [S_IDLE_SIT] = {"Just daydreaming~", "坐着发会儿呆～"},
     [S_IDLE_WINDOW] = {"Looking outside~", "看看窗外～"},
     [S_IDLE_LIE] = {"Resting my paws~", "趴一会儿，歇歇爪～"},

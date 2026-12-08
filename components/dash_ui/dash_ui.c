@@ -620,6 +620,7 @@ static void touch_report(void)
         dash_schedule_at(routine_now(), &next, &next_min);
         snprintf(buf, sizeof(buf), dash_tr(S_TOUCH_NEXT_FMT), next_min / 60, next_min % 60,
                  dash_tr((dash_str_t)(S_ACTN_SLEEP + next)));
+        _Static_assert(S_ACTN_SUNBATHE-S_ACTN_SLEEP+1 == DASH_ACT_COUNT, "activity names follow the schedule");
         break;
     }
     default:
@@ -1937,6 +1938,7 @@ static void update_home(const dash_state_t *st, int64_t now, dash_freshness_t fr
         _Static_assert(S_IDLE_YARN-S_IDLE_SIT+1 == DASH_IDLE_COUNT, "idle captions follow the selector");
         set_text(ui.bubble_text, dash_tr((dash_str_t)(S_IDLE_SIT+ctx.idle.kind)));
     } else {
+        _Static_assert(S_ACT_SUNBATHE-S_ACT_SLEEP+1 == DASH_ACT_COUNT, "activity captions follow the schedule");
         set_text(ui.bubble_text, dash_tr((dash_str_t)(S_ACT_SLEEP + act)));
     }
 

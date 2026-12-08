@@ -50,7 +50,7 @@ typedef enum {
     S_EVT_RUN_STARTED,
     /* Kiki's speech bubble: one line per routine activity (same order as dash_activity_t) */
     S_ACT_SLEEP, S_ACT_EXERCISE, S_ACT_BREAKFAST, S_ACT_CLASS, S_ACT_LUNCH, S_ACT_NAP,
-    S_ACT_CODE, S_ACT_DINNER, S_ACT_FREE, S_ACT_WASH, S_ACT_SUNBATHE,
+    S_ACT_CODE, S_ACT_DINNER, S_ACT_FREE, S_ACT_SUNBATHE,
     /* short activity names for "next: ..." */
     S_ACTN_SLEEP, S_ACTN_EXERCISE, S_ACTN_BREAKFAST, S_ACTN_CLASS, S_ACTN_LUNCH, S_ACTN_NAP,
     S_ACTN_CODE, S_ACTN_DINNER, S_ACTN_FREE, S_ACTN_SUNBATHE,
