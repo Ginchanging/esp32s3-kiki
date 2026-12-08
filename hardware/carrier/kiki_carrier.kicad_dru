@@ -1,0 +1,6 @@
+(version 1)
+
+# Some GND pads sit in a dense row where the pour reaches them with one thermal
+# spoke only. Every such pad also has its own routed GND track, so one spoke is fine.
+(rule "one thermal spoke"
+  (constraint min_resolved_spokes 1))

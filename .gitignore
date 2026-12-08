@@ -43,3 +43,9 @@ __pycache__/
 compile_commands.json
 *.swp
 *~
+
+# KiCad carrier board: build outputs (hardware/carrier/build.sh) and local KiCad state
+/hardware/carrier/out/
+*.kicad_prl
+*-backups/
+fp-info-cache

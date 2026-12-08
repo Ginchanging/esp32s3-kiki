@@ -57,6 +57,7 @@ cmake -S sim -B build-sim -G Ninja && cmake --build build-sim                # f
 ./scripts/gen_fonts.sh          # REQUIRED after adding any Chinese text (see Fonts)
 python3 scripts/cat_art.py --sheet shots/cat_sheet.png && python3 scripts/gen_sprites.py   # after editing Kiki's art
 cd server && ./deploy.sh hub|gcp|codex|all|ha   # backend (SSH aliases esp-hub, gcp-isbf, aliyun-codex); ha = Home Assistant
+hardware/carrier/build.sh       # carrier PCB for both boards (KiCad 10): place, route, DRC, JLCPCB Gerbers in hardware/carrier/out/
 ```
 
 Flight tests: `python3 -m unittest discover -s server -p 'test_*.py'` and `ctest --test-dir build-sim --output-on-failure` after a simulator build. To verify UI changes:
@@ -190,6 +191,13 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
 - The application keeps only primary channel, secondary channel direction and RSSI. On the hotspot route it compares the associated AP's BSSID transiently to exclude the extension's own AP. Direct campus APs count as usual. The triangle marks the associated channel on either route.
 - `app_spectrum.c` publishes complete sweeps under the state mutex. A failed channel scan leaves the last sweep visible. The busiest channel is ranked by primary AP count, with peak RSSI breaking ties. The quietest of CH1/6/11 uses the combined power across each 20 MHz band. The view keeps 62 rows in one PSRAM-backed `dash_pix` while open.
 
+**Carrier PCB (`hardware/carrier/`).** The v2 two-layer board serves both dev boards. They plug into two 1x22 female headers. Peripherals use keyed JST-XH 2.50 mm sockets, and the MAX98357A plugs into a 1x7, 2.54 mm header.
+- `board_spec.py` is the single source for pins, positions and silkscreen. Its nets must match the firmware pins (`main/app.h`, `kiki_peripherals.h`, `ext/main/ext_audio.c`). RGB and AMP share GPIO4/5/6, so each board carries one of them.
+- The main board fits the `TOUCH` connector and R1/R2 (4.7 kΩ pull-ups on the 3.3 V side). Its 7-pin loom connects two channels of a BSS138 level shifter between GPIO15/16 and the screen's 5 V CTP_SDA/CTP_SCL. SHT30 remains on the separate GPIO13/14 bus.
+- The insulating USB guard sits on two 20 mm M2 nylon spacers and catches the antenna if the dev board is reversed. The carrier leaves J3-21/22 isolated so those sockets cannot short the reversed dev board's 3V3 pins to ground.
+- `make_board.py` uses KiCad's bundled Python (pcbnew), and `route.py` uses system Python with numpy. `build.sh` requires 0 DRC errors, warnings and unconnected items. It checks the pad nets and hole locations before packaging the Gerbers with separate PTH and NPTH files. `kiki_carrier.kicad_dru` permits one thermal spoke because every GND pad also has a routed track.
+- The YD-ESP32-S3 drawing gives a 25.4 mm row spacing. Before ordering, check both dev boards, the USB guard and cable clearance on the 1:1 `fit_check_1to1.pdf`, and confirm the actual amp module's pin order and orientation.
+
 **Fonts.**
 
 - Montserrat is used for Latin text. The `dash_font_zh{12,16,20}.c` files are generated from Noto Sans SC:
@@ -227,5 +235,5 @@ Calendar is independent: `CalendarHub` in `server/dashd.py` reads the HA CalDAV 
   - The device token and the Bemfa UID are written to the board's NVS via `./esp.sh token` and `./esp.sh bemfa`.
   - The Home Assistant token lives only on the hub (`/etc/esp-dash/ha_token`), and so does the Xiaomi login (inside HA's config).
   - The hub certificate exists twice, `server/certs/hub.pem` and `main/certs/hub.pem`. Regenerate both together.
-- **Screen power.** The screen's VCC is on the board's `5Vin`, with the `IN-OUT` pads bridged (otherwise 5Vin is input-only). This is the user's choice of 2026-12-07, and the old board was wired the same way. The module is LCDwiki MSP2833/MSP2834. Its backlight runs from the module's own XC6206 3.3 V LDO. It level-shifts CTP_SDA/CTP_SCL with BSS138s and pulls the header side up to VCC through 10K, so GPIO15/16 idle at 5 V through 10K. That is out of spec, but the user accepted it. The live 5Vin sits between GPIO14 (SHT30 SCL) and GND. A hot-plug slip there is the leading suspect for the dead old board, so never hot-plug near it.
+- **Screen power.** With `IN-OUT` bridged and USB power applied, the screen's VCC comes from the dev board's `5Vin`. The LCDwiki MSP2833/MSP2834 powers its backlight from its own XC6206 3.3 V LDO. Its R4 and R6 pull the header-side touch lines up to VCC through 10 kΩ. Connect CTP_SDA/CTP_SCL to the 5 V side of a bidirectional I²C level shifter and GPIO15/16 to its 3.3 V side. A bridged `5Vin` is adjacent to GPIO14 and GND. Remove power before handling these connections. The old board's failure cause remains unconfirmed.
 - **Screen quirks are settings, not code.** Colour order, inversion, mirroring and the touch transform are `LCD_F_*` bits in NVS `dash/lcd_flags` (default MADCTL 0x48 = MX|BGR, touch untransformed). The backlight stays off until `lv_refr_now()` has drawn the first frame.
