@@ -102,6 +102,7 @@ void app_request_calendar(int32_t day, uint16_t offset)
     ++calendar_query.seq;
     calendar_query.pending = true;
     app_unlock(false);
+    app_fetch_wake();
 }
 
 bool app_take_calendar_request(int32_t *day, uint16_t *offset, uint32_t *seq)
@@ -126,6 +127,7 @@ uint32_t app_request_action(const dash_action_query_t *query)
     action_request.pending = query != NULL;
     action_request.replied = false;
     app_unlock(false);
+    app_fetch_wake();
     return seq;
 }
 
@@ -430,6 +432,7 @@ void app_request_mi(const char *dev, int on, int bri)
     mi_req_ms = esp_timer_get_time() / 1000;
     mi_req_pending = true;
     app_unlock(false);
+    app_fetch_wake();
 }
 
 bool app_take_mi_request(char *dev, size_t n, int *on, int *bri, int *wait_ms)

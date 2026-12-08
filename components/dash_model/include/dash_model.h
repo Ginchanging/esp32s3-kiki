@@ -189,7 +189,8 @@ typedef enum {
 
 /* Everything the UI needs, in one plain struct. */
 typedef struct {
-    /* --- from the hub (/api/device/status) --- */
+    /* --- from the hub (/api/device/status); dash_model_commit_hub() copies these
+     * (and health), so a new hub field must be added there too --- */
     bool have_hub;
     int64_t generated_at;
     char repo[48];
@@ -311,6 +312,10 @@ void dash_state_init(dash_state_t *st);
  * Returns false (and leaves *st untouched) on malformed input.
  */
 bool dash_model_parse(dash_state_t *st, const char *json, size_t len);
+/* Copies what dash_model_parse() writes (the hub fields and health) from a parsed
+ * copy into the live state. The board parses a copy outside the state mutex, then
+ * commits it under the mutex, so other tasks' fields changed meanwhile survive. */
+void dash_model_commit_hub(dash_state_t *st, const dash_state_t *parsed);
 
 /* Just the "mihome" object of a hub reply (the answer to POST /api/device/mi). */
 bool dash_model_parse_mihome(dash_state_t *st, const char *json, size_t len);

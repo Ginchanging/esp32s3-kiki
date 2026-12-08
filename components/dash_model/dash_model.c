@@ -374,6 +374,33 @@ bool dash_model_parse(dash_state_t *st, const char *json, size_t len)
     return true;
 }
 
+void dash_model_commit_hub(dash_state_t *st, const dash_state_t *parsed)
+{
+    st->have_hub = parsed->have_hub;
+    st->generated_at = parsed->generated_at;
+    memcpy(st->repo, parsed->repo, sizeof(st->repo));
+    st->github_fetched_at = parsed->github_fetched_at;
+    st->run_count = parsed->run_count;
+    memcpy(st->runs, parsed->runs, sizeof(st->runs));
+    st->server_count = parsed->server_count;
+    memcpy(st->servers, parsed->servers, sizeof(st->servers));
+    st->event_count = parsed->event_count;
+    memcpy(st->events, parsed->events, sizeof(st->events));
+    st->have_contrib = parsed->have_contrib;
+    memcpy(st->contrib_user, parsed->contrib_user, sizeof(st->contrib_user));
+    memcpy(st->contrib, parsed->contrib, sizeof(st->contrib));
+    st->contrib_week = parsed->contrib_week;
+    st->contrib_today = parsed->contrib_today;
+    st->have_mi = parsed->have_mi;
+    st->mi_ok = parsed->mi_ok;
+    st->mi_count = parsed->mi_count;
+    memcpy(st->mi, parsed->mi, sizeof(st->mi));
+    memcpy(st->weight_hist, parsed->weight_hist, sizeof(st->weight_hist));
+    st->day_count = parsed->day_count;
+    memcpy(st->days, parsed->days, sizeof(st->days));
+    st->health = parsed->health;
+}
+
 bool dash_model_parse_mihome(dash_state_t *st, const char *json, size_t len)
 {
     cJSON *root = cJSON_ParseWithLength(json, len);

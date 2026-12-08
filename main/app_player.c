@@ -12,9 +12,13 @@
 
 #include "app.h"
 #include "campus_net.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
 #include "kiki_ext_protocol.h"
 #include "kiki_ext_wifi_auth.h"
 #include "lwip/sockets.h"
@@ -30,6 +34,8 @@
 #define STREAM_LIMIT_MS 300000
 #define REPLY_WAIT_MS 400
 #define STREAM_RETRY_MS 1000
+#define STREAM_CHUNK 4096
+#define RECORDS_STACK 8192      /* in PSRAM; the high-water mark is printed after each load */
 
 extern const char hub_pem_start[] asm("_binary_hub_pem_start");
 
@@ -85,6 +91,7 @@ void app_player_request(dash_player_action_t action, int track)
 {
     if (action == DASH_PLAYER_REFRESH) {
         atomic_store(&library_wanted, true);
+        app_fetch_wake();
         return;
     }
     const bool ext_ota = app_ext_ota_active();
@@ -135,6 +142,7 @@ void app_player_request(dash_player_action_t action, int track)
     app_unlock(true);
     atomic_store(&urgent, true);
     app_ext_wake();
+    app_fetch_wake(); /* a new record to send */
 }
 
 void app_player_chime(void)
@@ -312,29 +320,10 @@ static const char *stream(const char *token, uint32_t seq, const char *id, const
     return error;
 }
 
-void app_player_fetch(const char *token, char *scratch, int capacity)
+/* Under app_lock: a load ended (in the records task, or at once if it never started). */
+static void finish_load(uint32_t seq, const char *id, const char *error)
 {
-    bool ota = main_ota_active(app_lock());
-    app_unlock(false);
-    if (ota || app_ext_ota_active()) return;
-    if (atomic_exchange(&library_wanted, false) || now_ms() >= next_library_ms) fetch_library(token, scratch, capacity);
     dash_state_t *st = app_lock();
-    if (load.seq == load.taken || st->player.requested < 0 || now_ms() < load.retry_at_ms) {
-        app_unlock(false);
-        return;
-    }
-    const uint32_t seq = load.seq;
-    char id[DASH_TRACK_ID_LEN + 1];
-    dash_track_file_t file = load.file;
-    memcpy(id, load.id, sizeof(id));
-    load.taken = seq;
-    load.streaming = true;
-    ++stats.loads;
-    app_unlock(false);
-    printf("dash: records load id=%s bytes=%lu\n", id, (unsigned long)file.bytes);
-    const char *error = stream(token, seq, id, &file, scratch, capacity);
-    printf("dash: records load %s\n", error ? error : "ok");
-    st = app_lock();
     load.streaming = false;
     if (load.seq == seq) {
         stats.last_error = error;
@@ -357,6 +346,76 @@ void app_player_fetch(const char *token, char *scratch, int capacity)
         }
     }
     app_unlock(error != NULL);
+}
+
+/* The song being sent. Written by the fetch task only while no load is streaming. */
+static struct {
+    uint32_t seq;
+    char id[DASH_TRACK_ID_LEN + 1];
+    dash_track_file_t file;
+    char token[80];
+} job;
+static TaskHandle_t records;
+
+/* Streams one song per notification, so the fetch task keeps polling the hub and
+ * sending Mi taps for the half minute a song takes. Sockets, TLS and the state
+ * mutex only: it never touches flash, so its stack can live in PSRAM. */
+static void records_task(void *unused)
+{
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        char *chunk = app_malloc_prefer_psram(STREAM_CHUNK);
+        const char *error = chunk ? stream(job.token, job.seq, job.id, &job.file, chunk, STREAM_CHUNK) : "memory";
+        free(chunk);
+        mbedtls_platform_zeroize(job.token, sizeof(job.token));
+        printf("dash: records load %s stack_free=%u\n", error ? error : "ok",
+               (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        finish_load(job.seq, job.id, error);
+        app_fetch_wake(); /* a newer request may have waited for this one to stop */
+    }
+}
+
+void app_player_fetch(const char *token, char *scratch, int capacity)
+{
+    bool ota = main_ota_active(app_lock());
+    app_unlock(false);
+    if (ota || app_ext_ota_active()) return;
+    if (atomic_exchange(&library_wanted, false) || now_ms() >= next_library_ms) fetch_library(token, scratch, capacity);
+    dash_state_t *st = app_lock();
+    if (load.streaming || load.seq == load.taken || st->player.requested < 0 || now_ms() < load.retry_at_ms) {
+        app_unlock(false);
+        return;
+    }
+    const uint32_t seq = load.seq;
+    job.seq = seq;
+    job.file = load.file;
+    memcpy(job.id, load.id, sizeof(job.id));
+    load.taken = seq;
+    load.streaming = true;
+    ++stats.loads;
+    app_unlock(false);
+    printf("dash: records load id=%s bytes=%lu\n", job.id, (unsigned long)job.file.bytes);
+    if (!records && xTaskCreatePinnedToCoreWithCaps(records_task, "records", RECORDS_STACK, NULL, 2, &records, 0,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        records = NULL;
+        printf("dash: records load task_memory\n");
+        finish_load(seq, job.id, "task_memory");
+        return;
+    }
+    snprintf(job.token, sizeof(job.token), "%s", token);
+    xTaskNotifyGive(records);
+}
+
+bool app_player_wait_stream_end(int timeout_ms)
+{
+    for (int waited = 0;; waited += 50) {
+        app_lock();
+        const bool streaming = load.streaming;
+        app_unlock(false);
+        if (!streaming) return true;
+        if (waited >= timeout_ms) return false;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
 }
 
 /* ------------------------------------------------------------ extension task: status + control */

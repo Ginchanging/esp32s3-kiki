@@ -12,7 +12,7 @@
 #include "freertos/task.h"
 
 typedef struct {
-    uint32_t hub_req, hub_conn, hub_err;
+    uint32_t hub_req, hub_conn, hub_err, hub_retry;
     uint64_t hub_ms_sum;
     uint32_t hub_ms_max;
     uint32_t lock_max_us, fetch_lock_max_us;
@@ -35,6 +35,14 @@ void app_perf_hub_connect(void)
     portENTER_CRITICAL(&mux);
     ++window.hub_conn;
     ++total.hub_conn;
+    portEXIT_CRITICAL(&mux);
+}
+
+void app_perf_hub_retry(void)
+{
+    portENTER_CRITICAL(&mux);
+    ++window.hub_retry;
+    ++total.hub_retry;
     portEXIT_CRITICAL(&mux);
 }
 
@@ -70,9 +78,9 @@ void app_perf_lock_held(uint32_t us)
 
 static void print(const char *head, const perf_t *p)
 {
-    printf("%shub_req=%u hub_conn=%u hub_err=%u hub_ms_avg=%u hub_ms_max=%u "
+    printf("%shub_req=%u hub_conn=%u hub_err=%u hub_retry=%u hub_ms_avg=%u hub_ms_max=%u "
            "lock_max_us=%u lock_task=%s fetch_lock_max_us=%u\n",
-           head, (unsigned)p->hub_req, (unsigned)p->hub_conn, (unsigned)p->hub_err,
+           head, (unsigned)p->hub_req, (unsigned)p->hub_conn, (unsigned)p->hub_err, (unsigned)p->hub_retry,
            p->hub_req ? (unsigned)(p->hub_ms_sum / p->hub_req) : 0u, (unsigned)p->hub_ms_max,
            (unsigned)p->lock_max_us, p->lock_task[0] ? p->lock_task : "-", (unsigned)p->fetch_lock_max_us);
 }

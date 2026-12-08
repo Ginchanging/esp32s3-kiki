@@ -23,6 +23,7 @@ bool app_take_dirty(void);
  * fetch task, and the longest state-mutex hold. The UI task prints a one-minute
  * "dash: perf" window; DASH prints the totals since boot. */
 void app_perf_hub_connect(void);
+void app_perf_hub_retry(void); /* a kept connection was found closed; sent again */
 void app_perf_hub_done(uint32_t ms, bool ok);
 void app_perf_lock_held(uint32_t us);
 void app_perf_print_window(void);
@@ -140,6 +141,8 @@ bool app_cmd_handle(char *line); /* extra "@sysu" serial commands */
 void ui_task(void *arg);
 void fetch_task(void *arg);
 /* The fetch task owns all HTTP requests, including OTA streaming. */
+/* Any task: the fetch task has a request to send now (instead of at its next 500 ms idle tick). */
+void app_fetch_wake(void);
 int app_hub_json(const char *url, const char *token, const char *post, char *out, int cap, int *len);
 void app_ota_init(void);
 void app_ota_poll(const char *token, char *scratch, int capacity);
@@ -207,6 +210,8 @@ void app_ext_wake(void); /* run the extension task's loop now */
 /* Kiki's records (app_player.c). track is the library index for DASH_PLAYER_PLAY. Any task. */
 void app_player_request(dash_player_action_t action, int track);
 void app_player_fetch(const char *token, char *scratch, int capacity); /* fetch task */
+/* After a STOP: wait until the records task has let go of the song (OTA needs the link). */
+bool app_player_wait_stream_end(int timeout_ms);
 /* Extension task: cycle = its regular 200 ms pass; linked = on the hotspot with a gateway;
  * sensor_ok = KEX1 polls answered recently. */
 void app_player_ext_tick(bool cycle, bool linked, bool sensor_ok);

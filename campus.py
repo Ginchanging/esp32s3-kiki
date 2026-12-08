@@ -189,7 +189,7 @@ def show_message(line):
     elif label == "perf" and "hub_req" in fields:
         req = int(fields.get("hub_req", 0))
         print(f"  性能（开机以来）· Hub 请求 {req} 次，新建连接 {fields.get('hub_conn')} 次，"
-              f"失败 {fields.get('hub_err')} 次，平均 {fields.get('hub_ms_avg')} ms，最长 {fields.get('hub_ms_max')} ms · "
+              f"失败 {fields.get('hub_err')} 次，旧连接重发 {fields.get('hub_retry', 0)} 次，平均 {fields.get('hub_ms_avg')} ms，最长 {fields.get('hub_ms_max')} ms · "
               f"状态锁最长 {int(fields.get('lock_max_us', 0)) / 1000:.1f} ms（{fields.get('lock_task')}），"
               f"fetch 任务最长 {int(fields.get('fetch_lock_max_us', 0)) / 1000:.1f} ms", flush=True)
     elif label == "focus" and "mode" in fields:

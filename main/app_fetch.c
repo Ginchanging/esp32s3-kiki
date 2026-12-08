@@ -20,6 +20,13 @@ extern const char hub_pem_start[] asm("_binary_hub_pem_start");
 #define BODY_MAX 8192
 
 static char *body; /* fetch task only, also used by the OTA polls */
+static TaskHandle_t fetch_handle;
+
+void app_fetch_wake(void)
+{
+    TaskHandle_t task = fetch_handle;
+    if (task) xTaskNotifyGive(task); /* ends the idle wait below at once */
+}
 
 static void wipe(void *p, size_t n)
 {
@@ -29,11 +36,60 @@ static void wipe(void *p, size_t n)
     }
 }
 
-/* Counts new TLS connections to the hub (app_perf.c). */
+/* One kept-alive HTTPS connection carries every small hub request, so a poll
+ * costs a round trip instead of a ~1 s TLS handshake. Fetch task only. OTA
+ * images and records keep their own clients. A hub that answers HTTP/1.0 (or
+ * "Connection: close") simply gets a new connection each time, as before. */
+static esp_http_client_handle_t hub;
+static bool hub_open; /* the last reply left the connection open for reuse */
+
 static esp_err_t hub_event(esp_http_client_event_t *ev)
 {
     if (ev->event_id == HTTP_EVENT_ON_CONNECTED) app_perf_hub_connect();
     return ESP_OK;
+}
+
+/* Frees the connection while offline: its socket is dead by then anyway. */
+static void hub_drop(void)
+{
+    if (hub) esp_http_client_cleanup(hub);
+    hub = NULL;
+    hub_open = false;
+}
+
+static void hub_header(const char *key, const char *value)
+{
+    if (value) esp_http_client_set_header(hub, key, value);
+    else esp_http_client_delete_header(hub, key); /* left over from another request, if any */
+}
+
+/* One request on the current connection. *unsent: the connection failed before
+ * any of the reply arrived (closed or reset, not a timeout). */
+static int hub_attempt(const char *post, int post_len, char *out, int cap, int *len, bool *unsent)
+{
+    *len = 0;
+    *unsent = false;
+    if (esp_http_client_open(hub, post_len) != ESP_OK ||
+        (post && esp_http_client_write(hub, post, post_len) != post_len)) {
+        *unsent = true;
+        hub_open = false;
+        esp_http_client_close(hub);
+        return -1;
+    }
+    int64_t declared_len = esp_http_client_fetch_headers(hub);
+    int status = esp_http_client_get_status_code(hub);
+    if (declared_len == ESP_FAIL && status < 0) *unsent = true;
+    if (declared_len > cap || declared_len < 0) status = -1;
+    int n;
+    while (status >= 0 && *len < cap &&
+           (n = esp_http_client_read(hub, out + *len, cap - *len)) > 0) {
+        *len += n;
+    }
+    if (status >= 0 && !esp_http_client_is_complete_data_received(hub)) status = -1;
+    /* Keep it only after a whole reply the hub did not ask to close. */
+    hub_open = status >= 0 && esp_http_client_is_persistent_connection(hub);
+    if (!hub_open) esp_http_client_close(hub);
+    return status;
 }
 
 /* GET (post == NULL) or POST a JSON body. Returns HTTP status (or -1 on transport
@@ -43,65 +99,90 @@ int app_hub_json(const char *url, const char *token, const char *post, char *out
     const int64_t started_us = esp_timer_get_time();
     int timeout_ms = !strcmp(url, DASH_HUB_FLIGHTS_URL) ? 5000 : 10000;
     if (!strncmp(url, DASH_HUB_ACTIONS_URL "?", sizeof(DASH_HUB_ACTIONS_URL "?") - 1)) timeout_ms = 6000;
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .method = post ? HTTP_METHOD_POST : HTTP_METHOD_GET,
-        .cert_pem = hub_pem_start,
-        .common_name = DASH_HUB_CN,
-        .timeout_ms = timeout_ms,
-        .buffer_size = 2048,
-        .disable_auto_redirect = true,
-        .event_handler = hub_event,
-    };
-    esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    if (!c) {
+    if (!hub) {
+        esp_http_client_config_t cfg = {
+            .url = url,
+            .cert_pem = hub_pem_start,
+            .common_name = DASH_HUB_CN,
+            .timeout_ms = timeout_ms,
+            .buffer_size = 2048,
+            .disable_auto_redirect = true,
+            .event_handler = hub_event,
+        };
+        hub = esp_http_client_init(&cfg);
+        hub_open = false;
+    }
+    *len = 0;
+    out[0] = '\0';
+    if (!hub || esp_http_client_set_url(hub, url) != ESP_OK) { /* same host: keeps the connection */
         app_perf_hub_done((uint32_t)((esp_timer_get_time() - started_us) / 1000), false);
         return -1;
     }
+    esp_http_client_set_method(hub, post ? HTTP_METHOD_POST : HTTP_METHOD_GET);
+    esp_http_client_set_timeout_ms(hub, timeout_ms);
     char auth[96];
     snprintf(auth, sizeof(auth), "Bearer %s", token);
-    esp_http_client_set_header(c, "Authorization", auth);
+    hub_header("Authorization", auth);
     wipe(auth, sizeof(auth));
-    esp_http_client_set_header(c, "Accept", "application/json");
+    hub_header("Accept", "application/json");
     /* Piggyback non-sensitive capacity counters on the existing status poll.
      * This lets the 24-hour check continue after the USB cable is disconnected. */
-    if (!strcmp(url, DASH_HUB_STATUS_URL)) {
-        char metric[24];
-        snprintf(metric, sizeof(metric), "%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-        esp_http_client_set_header(c, "X-Dash-Heap-Free", metric);
-        snprintf(metric, sizeof(metric), "%u", (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
-        esp_http_client_set_header(c, "X-Dash-Heap-Min", metric);
-        snprintf(metric, sizeof(metric), "%lld", (long long)(esp_timer_get_time()/1000000));
-        esp_http_client_set_header(c, "X-Dash-Uptime", metric);
+    const bool status_poll = !strcmp(url, DASH_HUB_STATUS_URL);
+    char heap_free[12], heap_min[12], uptime[24], boot[128];
+    if (status_poll) {
+        snprintf(heap_free, sizeof(heap_free), "%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        snprintf(heap_min, sizeof(heap_min), "%u", (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+        snprintf(uptime, sizeof(uptime), "%lld", (long long)(esp_timer_get_time()/1000000));
         /* Reset reason + boot counters: the hub keeps them as a timeline (./esp.sh devlog). */
-        char boot[128];
         app_boot_header(boot, sizeof(boot));
-        esp_http_client_set_header(c, "X-Dash-Boot", boot);
     }
-    int post_len = post ? (int)strlen(post) : 0;
-    if (post) {
-        esp_http_client_set_header(c, "Content-Type", "application/json");
-    }
+    hub_header("X-Dash-Heap-Free", status_poll ? heap_free : NULL);
+    hub_header("X-Dash-Heap-Min", status_poll ? heap_min : NULL);
+    hub_header("X-Dash-Uptime", status_poll ? uptime : NULL);
+    hub_header("X-Dash-Boot", status_poll ? boot : NULL);
+    const int post_len = post ? (int)strlen(post) : 0;
+    hub_header("Content-Type", post ? "application/json" : NULL);
 
     int status = -1;
-    *len = 0;
-    if (esp_http_client_open(c, post_len) == ESP_OK &&
-        (!post || esp_http_client_write(c, post, post_len) == post_len)) {
-        int64_t declared_len = esp_http_client_fetch_headers(c);
-        status = esp_http_client_get_status_code(c);
-        if (declared_len > cap || declared_len < 0) status = -1;
-        int n;
-        while (status >= 0 && *len < cap &&
-               (n = esp_http_client_read(c, out + *len, cap - *len)) > 0) {
-            *len += n;
-        }
-        if (status >= 0 && !esp_http_client_is_complete_data_received(c)) status = -1;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const bool reused = hub_open;
+        bool unsent;
+        status = hub_attempt(post, post_len, out, cap, len, &unsent);
+        /* Only a kept connection that turned out closed before any reply (the hub
+         * restarted or dropped it) is retried, once, on a new connection: the hub
+         * never saw that request, so a Mi tap or OTA report cannot run twice. */
+        if (!(reused && unsent)) break;
+        app_perf_hub_retry();
     }
     out[*len] = '\0';
-    esp_http_client_close(c);
-    esp_http_client_cleanup(c);
     app_perf_hub_done((uint32_t)((esp_timer_get_time() - started_us) / 1000), status >= 0);
     return status;
+}
+
+/* Parsing a status reply takes 20-45 ms, too long for the UI, LED and extension
+ * tasks to wait for the state mutex. So the fetch task parses a copy and commits
+ * only the hub's part (or the flights) under the mutex. Fetch task only. */
+static bool parse_reply(bool flight, size_t len)
+{
+    static dash_state_t *copy; /* PSRAM, kept */
+    if (!copy) copy = heap_caps_malloc(sizeof(*copy), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    dash_state_t *st = app_lock();
+    if (!copy) { /* no PSRAM to spare: parse in place, as before */
+        bool ok = !app_demo_active() && (flight ? dash_flights_parse(&st->flights, body, len)
+                                                : dash_model_parse(st, body, len));
+        app_unlock(ok);
+        return ok;
+    }
+    if (flight) copy->flights = st->flights;
+    else *copy = *st;
+    app_unlock(false);
+    bool ok = flight ? dash_flights_parse(&copy->flights, body, len) : dash_model_parse(copy, body, len);
+    st = app_lock();
+    ok = ok && !app_demo_active(); /* DEMO began meanwhile: its fixture stays */
+    if (ok && flight) st->flights = copy->flights; /* only this task and DEMO write flights */
+    else if (ok) dash_model_commit_hub(st, copy);
+    app_unlock(ok);
+    return ok;
 }
 
 static int hub_request(const char *url, const char *token, const char *post, int *len)
@@ -237,9 +318,11 @@ void fetch_task(void *arg)
     int mi_on, mi_bri, mi_wait;
     int64_t next_status = 0, next_flight = 0, next_calendar = 0;
     int64_t next_body_retry = 0;
+    fetch_handle = xTaskGetCurrentTaskHandle();
     for (;;) {
         app_boot_count(); /* offline too: a board that brownout-loops never reaches the hub */
         if (!campus_net_wait_online(500)) {
+            hub_drop();
             fetch_action_detail(NULL);
             continue;
         }
@@ -255,7 +338,7 @@ void fetch_task(void *arg)
             if (app_take_mi_request(mi_dev, sizeof(mi_dev), &mi_on, &mi_bri, &mi_wait)) {
                 mi_demo(mi_dev, mi_on, mi_bri);
             }
-            vTaskDelay(pdMS_TO_TICKS(500));
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
             continue;
         }
         if (!token[0]) {
@@ -325,7 +408,8 @@ void fetch_task(void *arg)
         bool flight = now_ms < next_status;
         if (flight && now_ms < next_flight) {
             fetch_action_detail(token);
-            vTaskDelay(pdMS_TO_TICKS(500));
+            /* Idle: a Mi tap, agenda day, Actions job or record wakes this early. */
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
             continue;
         }
 
@@ -333,12 +417,8 @@ void fetch_task(void *arg)
         int64_t t0 = esp_timer_get_time();
         int status = hub_request(flight ? DASH_HUB_FLIGHTS_URL : DASH_HUB_STATUS_URL, token, NULL, &len);
         int ms = (int)((esp_timer_get_time() - t0) / 1000);
-        bool ok = false;
+        const bool ok = status == 200 && !app_demo_active() && parse_reply(flight, (size_t)len);
         dash_state_t *st = app_lock();
-        if (status == 200 && !app_demo_active()) {
-            ok = flight ? dash_flights_parse(&st->flights, body, (size_t)len)
-                        : dash_model_parse(st, body, (size_t)len);
-        }
         if (flight) {
             if (ok) st->flights.fetch_failures = 0;
             else if (!app_demo_active()) ++st->flights.fetch_failures;
