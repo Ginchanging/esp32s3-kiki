@@ -19,6 +19,15 @@ dash_state_t *app_lock(void); /* returns the state; call app_unlock() soon after
 void app_unlock(bool changed);
 bool app_take_dirty(void);
 
+/* Diagnostic counters (app_perf.c): hub requests and new TLS connections from the
+ * fetch task, and the longest state-mutex hold. The UI task prints a one-minute
+ * "dash: perf" window; DASH prints the totals since boot. */
+void app_perf_hub_connect(void);
+void app_perf_hub_done(uint32_t ms, bool ok);
+void app_perf_lock_held(uint32_t us);
+void app_perf_print_window(void);
+void app_perf_print_status(const char *prefix);
+
 /* For non-DMA allocations. Use heap_caps_free() to release them. */
 void *app_malloc_prefer_psram(size_t size);
 
@@ -78,7 +87,8 @@ bool app_touch_get(int *x, int *y, bool *pressed); /* true if more are queued */
 /* Mi Home control (tap on the 米家 page or the MI serial command), sent by the fetch task.
  * on = 0/1 or -1 to keep; bri = 1..100 or -1 to keep. Requests older than 15 s are dropped. */
 void app_request_mi(const char *dev, int on, int bri);
-bool app_take_mi_request(char *dev, size_t n, int *on, int *bri);
+/* wait_ms: how long the request queued before the fetch task took it. */
+bool app_take_mi_request(char *dev, size_t n, int *on, int *bri, int *wait_ms);
 
 void app_request_calendar(int32_t day, uint16_t offset);
 /* Always returns the latest query; true means an immediate request is pending. */

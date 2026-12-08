@@ -29,10 +29,18 @@ static void wipe(void *p, size_t n)
     }
 }
 
+/* Counts new TLS connections to the hub (app_perf.c). */
+static esp_err_t hub_event(esp_http_client_event_t *ev)
+{
+    if (ev->event_id == HTTP_EVENT_ON_CONNECTED) app_perf_hub_connect();
+    return ESP_OK;
+}
+
 /* GET (post == NULL) or POST a JSON body. Returns HTTP status (or -1 on transport
  * error); the reply lands in body/len. */
 int app_hub_json(const char *url, const char *token, const char *post, char *out, int cap, int *len)
 {
+    const int64_t started_us = esp_timer_get_time();
     int timeout_ms = !strcmp(url, DASH_HUB_FLIGHTS_URL) ? 5000 : 10000;
     if (!strncmp(url, DASH_HUB_ACTIONS_URL "?", sizeof(DASH_HUB_ACTIONS_URL "?") - 1)) timeout_ms = 6000;
     esp_http_client_config_t cfg = {
@@ -43,9 +51,11 @@ int app_hub_json(const char *url, const char *token, const char *post, char *out
         .timeout_ms = timeout_ms,
         .buffer_size = 2048,
         .disable_auto_redirect = true,
+        .event_handler = hub_event,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) {
+        app_perf_hub_done((uint32_t)((esp_timer_get_time() - started_us) / 1000), false);
         return -1;
     }
     char auth[96];
@@ -90,6 +100,7 @@ int app_hub_json(const char *url, const char *token, const char *post, char *out
     out[*len] = '\0';
     esp_http_client_close(c);
     esp_http_client_cleanup(c);
+    app_perf_hub_done((uint32_t)((esp_timer_get_time() - started_us) / 1000), status >= 0);
     return status;
 }
 
@@ -132,7 +143,7 @@ static void mi_demo(const char *dev, int on, int bri)
     app_unlock(true);
 }
 
-static void mi_control(const char *token, const char *dev, int on, int bri)
+static void mi_control(const char *token, const char *dev, int on, int bri, int wait_ms)
 {
     if (app_demo_active()) {
         mi_demo(dev, on, bri);
@@ -157,7 +168,8 @@ static void mi_control(const char *token, const char *dev, int on, int bri)
         ok = dash_model_parse_mihome(st, body, (size_t)len);
         app_unlock(ok);
     }
-    printf("dash: mi %s on=%d bri=%d http=%d ms=%d%s\n", dev, on, bri, status, ms, ok ? "" : " (failed)");
+    printf("dash: mi %s on=%d bri=%d http=%d wait_ms=%d ms=%d%s\n", dev, on, bri, status, wait_ms, ms,
+           ok ? "" : " (failed)");
 }
 
 static bool cover_hash_ok(const uint16_t *px, const char *id)
@@ -222,7 +234,7 @@ void fetch_task(void *arg)
     bool token_loaded = false;
     bool warned_no_token = false;
     char mi_dev[16];
-    int mi_on, mi_bri;
+    int mi_on, mi_bri, mi_wait;
     int64_t next_status = 0, next_flight = 0, next_calendar = 0;
     int64_t next_body_retry = 0;
     for (;;) {
@@ -240,7 +252,7 @@ void fetch_task(void *arg)
         }
         if (app_demo_active()) {
             fetch_action_detail(NULL);
-            if (app_take_mi_request(mi_dev, sizeof(mi_dev), &mi_on, &mi_bri)) {
+            if (app_take_mi_request(mi_dev, sizeof(mi_dev), &mi_on, &mi_bri, &mi_wait)) {
                 mi_demo(mi_dev, mi_on, mi_bri);
             }
             vTaskDelay(pdMS_TO_TICKS(500));
@@ -276,8 +288,8 @@ void fetch_task(void *arg)
         app_ota_poll(token, body, BODY_MAX);
         app_ext_ota_poll(token, body, BODY_MAX);
 
-        if (app_take_mi_request(mi_dev, sizeof(mi_dev), &mi_on, &mi_bri)) {
-            mi_control(token, mi_dev, mi_on, mi_bri);
+        if (app_take_mi_request(mi_dev, sizeof(mi_dev), &mi_on, &mi_bri, &mi_wait)) {
+            mi_control(token, mi_dev, mi_on, mi_bri, mi_wait);
         }
         app_player_fetch(token, body, BODY_MAX); /* Kiki's records: library, and a song to send */
         fetch_cover(token);

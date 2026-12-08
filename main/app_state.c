@@ -76,9 +76,12 @@ bool app_knob_take(int *ev, int *steps, uint32_t *at_ms)
     return true;
 }
 
+static int64_t locked_at_us; /* written and read only by the mutex holder */
+
 dash_state_t *app_lock(void)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
+    locked_at_us = esp_timer_get_time();
     return state;
 }
 
@@ -87,6 +90,7 @@ void app_unlock(bool changed)
     if (changed) {
         dirty = true;
     }
+    app_perf_lock_held((uint32_t)(esp_timer_get_time() - locked_at_us));
     xSemaphoreGive(lock);
 }
 
@@ -428,14 +432,16 @@ void app_request_mi(const char *dev, int on, int bri)
     app_unlock(false);
 }
 
-bool app_take_mi_request(char *dev, size_t n, int *on, int *bri)
+bool app_take_mi_request(char *dev, size_t n, int *on, int *bri, int *wait_ms)
 {
     if (!mi_req_pending) {
         return false;
     }
     app_lock();
     mi_req_pending = false;
-    bool fresh = esp_timer_get_time() / 1000 - mi_req_ms < 15000;
+    const int64_t age = esp_timer_get_time() / 1000 - mi_req_ms;
+    bool fresh = age < 15000;
+    *wait_ms = (int)age;
     snprintf(dev, n, "%s", mi_req_dev);
     *on = mi_req_on;
     *bri = mi_req_bri;
