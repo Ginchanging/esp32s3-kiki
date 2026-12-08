@@ -186,6 +186,8 @@ def show_message(line):
         print(f"[AI 推送] {decode_hex(fields['text'])}", flush=True)
     elif label == "dash":
         show_dash(fields)
+    elif label == "lvgl_mem" and "internal" in fields:
+        print(f"  LVGL 内存 · 内部 {int(fields['internal']) // 1024} KB · PSRAM {int(fields['psram']) // 1024} KB", flush=True)
     elif label == "stack" and "fetch_free" in fields:
         print(f"  任务栈 · fetch 最少剩余 {fields['fetch_free']} 字节", flush=True)
     elif label == "perf" and "hub_req" in fields:

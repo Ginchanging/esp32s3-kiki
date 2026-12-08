@@ -501,6 +501,7 @@ bool app_cmd_handle(char *line)
         app_ota_print_status(P);
         app_boot_print_status(P);
         app_perf_print_status(P);
+        app_lv_mem_print_status(P);
         char tmp[80];
         bool token = app_nvs_get_str("dash", "token", tmp, sizeof(tmp)) == ESP_OK && tmp[0];
         bool uid = app_nvs_get_str("muse", "uid", tmp, sizeof(tmp)) == ESP_OK && tmp[0];
