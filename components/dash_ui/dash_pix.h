@@ -12,6 +12,7 @@ typedef struct {
     lv_obj_t *img;
     lv_image_dsc_t dsc;
     uint32_t *px; /* w*h ARGB8888 */
+    uint32_t *shadow; /* what the screen last got, for dash_pix_commit_changed() */
     int w, h;
 } dash_pix_t;
 
@@ -25,6 +26,10 @@ void dash_pix_free(void *ptr);
 void dash_pix_clear(dash_pix_t *p, uint32_t argb);
 /* Call after drawing so LVGL redraws the image. */
 void dash_pix_commit(dash_pix_t *p);
+/* The same, but redraws only the rectangle bounding the pixels that changed since the
+ * previous call (whole image the first time). Keeps a shadow copy of the buffer from
+ * dash_pix_alloc(); for images redrawn whole each time, such as Kiki's frames. */
+void dash_pix_commit_changed(dash_pix_t *p);
 
 void dash_pix_rect(dash_pix_t *p, int x, int y, int w, int h, uint32_t argb);
 /* 4-bpp palette sprite (dash_sprites.h), scaled; index 0 is transparent. */

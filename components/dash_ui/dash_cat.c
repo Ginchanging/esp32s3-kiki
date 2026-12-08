@@ -167,7 +167,7 @@ static void compose(int look, dash_cat_mood_t mood)
     if (mood_prop >= 0) {
         dash_pix_sprite(&cat.pix, dash_sprites[mood_prop], DASH_SPR_W, DASH_SPR_H, prop_dx, prop_dy, SCALE);
     }
-    dash_pix_commit(&cat.pix);
+    dash_pix_commit_changed(&cat.pix); /* a blink or tail flick redraws only its own pixels */
 }
 
 static const anim_t *routine_anim(void)

@@ -53,6 +53,7 @@ bool dash_pix_create(dash_pix_t *p, lv_obj_t *parent, int w, int h)
 void dash_pix_destroy(dash_pix_t *p)
 {
     dash_pix_free(p->px);
+    dash_pix_free(p->shadow);
     memset(p, 0, sizeof(*p));
 }
 
@@ -67,6 +68,39 @@ void dash_pix_commit(dash_pix_t *p)
 {
     /* LV_CACHE_DEF_SIZE is 0: no decoded-image cache to drop, a redraw is enough */
     lv_obj_invalidate(p->img);
+}
+
+void dash_pix_commit_changed(dash_pix_t *p)
+{
+    const int w = p->w;
+    if (!p->shadow) {
+        p->shadow = dash_pix_alloc((size_t)w * p->h * 4);
+        if (p->shadow) memcpy(p->shadow, p->px, (size_t)w * p->h * 4);
+        lv_obj_invalidate(p->img);
+        return;
+    }
+    int x0 = w, y0 = -1, x1 = -1, y1 = -1;
+    for (int y = 0; y < p->h; ++y) {
+        const uint32_t *now = p->px + (size_t)y * w;
+        uint32_t *was = p->shadow + (size_t)y * w;
+        if (!memcmp(now, was, (size_t)w * 4)) continue;
+        int l = 0, r = w - 1;
+        while (now[l] == was[l]) ++l;
+        while (now[r] == was[r]) --r;
+        memcpy(was + l, now + l, (size_t)(r - l + 1) * 4);
+        if (l < x0) x0 = l;
+        if (r > x1) x1 = r;
+        if (y0 < 0) y0 = y;
+        y1 = y;
+    }
+    if (y0 < 0) return; /* nothing changed */
+    lv_area_t area;
+    lv_obj_get_coords(p->img, &area); /* the image is shown 1:1 */
+    area.x2 = area.x1 + x1;
+    area.y2 = area.y1 + y1;
+    area.x1 += x0;
+    area.y1 += y0;
+    lv_obj_invalidate_area(p->img, &area);
 }
 
 void dash_pix_rect(dash_pix_t *p, int x, int y, int w, int h, uint32_t argb)
