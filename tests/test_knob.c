@@ -1,6 +1,9 @@
 /* Exercise real shared LVGL interactions with a controllable monotonic clock. */
 #include "dash_ui.h"
 #include "dash_cat.h"
+#include "dash_cc_ui.h"
+#include "dash_clock_ui.h"
+#include "dash_i18n.h"
 #include "dash_flight_ui.h"
 #include "knob_button.h"
 #include <assert.h>
@@ -334,6 +337,40 @@ static void test_speaker(lv_display_t *display)
     dash_ui_set_sfx_cb(NULL);
 }
 
+/* The room, the arcade, the clock and the control center act on a single click at
+ * once; other screens wait 350 ms for a possible triple click (test above). */
+static void test_immediate_clicks(void)
+{
+    dash_ui_set_page(DASH_PAGE_ROOM, false);
+    run(6000);
+    assert(dash_cat_reacting() == DASH_CAT_REACT_NONE);
+    dash_ui_knob(DASH_KNOB_CLICK, 0);
+    assert(dash_cat_reacting() != DASH_CAT_REACT_NONE);
+
+    dash_ui_open_tool(DASH_TOOL_ARCADE);
+    run(100);
+    assert(!text(dash_tr(S_FISH_READY)));
+    dash_ui_knob(DASH_KNOB_CLICK, 0); /* the menu's first game */
+    assert(text(dash_tr(S_FISH_READY)));
+    for (int i = 0; i < 3; ++i) dash_ui_knob(DASH_KNOB_CLICK, 0); /* no triple click home */
+    assert(dash_ui_get_page() == DASH_PAGE_TOOLS && dash_ui_get_tool() == DASH_TOOL_ARCADE);
+    run(400);
+    assert(dash_ui_get_page() == DASH_PAGE_TOOLS && dash_ui_get_tool() == DASH_TOOL_ARCADE);
+
+    dash_ui_set_page(DASH_PAGE_ROOM, false);
+    run(6000);
+    dash_clock_ui_show(lv_screen_active());
+    assert(dash_clock_ui_is_open());
+    dash_ui_knob(DASH_KNOB_CLICK, 0);
+    assert(!dash_clock_ui_is_open());
+
+    dash_cc_ui_open(lv_screen_active(), false);
+    assert(dash_cc_ui_is_open());
+    dash_ui_knob(DASH_KNOB_CLICK, 0);
+    run(600); /* the panel slides away */
+    assert(!dash_cc_ui_is_open());
+}
+
 int main(void)
 {
     knob_button_t button = {0};
@@ -549,7 +586,9 @@ int main(void)
     assert(dash_ui_get_page() == 2 && !action_query.run_id);
     dash_ui_set_page(1, false);
     dash_ui_knob(DASH_KNOB_TURN, 1);
-    click();
+    dash_ui_knob(DASH_KNOB_CLICK, 0);
+    assert(!action_query.run_id); /* here a click waits for a possible triple click */
+    run(360);
     assert(action_query.run_id == 101);
     dash_action_page_t reply = {.count = 1, .total = 1, .items = {{.id = 99, .name = "Test job"}}};
     dash_ui_action_reply(stale, &reply);
@@ -571,6 +610,7 @@ int main(void)
     }
     uint8_t pomo_phase = phase(&pct);
     for (int tool = DASH_TOOL_POMODORO; tool < DASH_TOOL_COUNT; ++tool) {
+        if (tool == DASH_TOOL_ARCADE) continue; /* clicks act at once there: test_immediate_clicks */
         dash_ui_open_tool((dash_tool_t)tool);
         triple_click();
     }
@@ -585,6 +625,7 @@ int main(void)
         dash_ui_knob_at(DASH_KNOB_CLICK, 0, ticks - (2 - i) * 250);
     assert(dash_ui_get_page() == DASH_PAGE_ROOM); /* A backlogged queue still uses release times. */
 
+    test_immediate_clicks(); /* before test_speaker, which ends in a sleep window */
     test_speaker(d);
     puts("knob button, context, timing, pomo accounting, lamp, scroll, selection and priority passed");
     return 0;
