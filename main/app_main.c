@@ -101,7 +101,10 @@ void app_main(void)
      * "ui stack low" log line. */
     xTaskCreatePinnedToCore(ui_task, "ui", 12288, NULL, 4, NULL, 1);
     xTaskCreatePinnedToCore(fetch_task, "fetch", 8192, NULL, 3, NULL, 0);
-    xTaskCreatePinnedToCore(led_task, "led", 3072, NULL, 2, NULL, 1);
+    /* Above the UI on core 1: the LED holds the state mutex for microseconds, but at
+     * priority 2 a frame render preempted it mid-hold and stretched the hold to 30-50 ms.
+     * It wakes every 50 ms and blocks on the RMT otherwise. */
+    xTaskCreatePinnedToCore(led_task, "led", 3072, NULL, 5, NULL, 1);
     xTaskCreatePinnedToCore(knob_task, "knob", 3072, NULL, 3, NULL, 1);
     xTaskCreatePinnedToCore(sensor_task, "sensor", 3072, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(sit_task, "sit", 3072, NULL, 2, NULL, 1);
