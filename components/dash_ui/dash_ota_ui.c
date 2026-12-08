@@ -9,6 +9,7 @@
 
 LV_FONT_DECLARE(dash_font_zh16)
 LV_FONT_DECLARE(dash_font_zh20)
+LV_FONT_DECLARE(dash_font_ota48) /* Montserrat 48: digits and '%' only */
 
 static struct {
     lv_obj_t *root, *title, *speech, *status, *bar, *number;
@@ -93,7 +94,7 @@ static bool create(void)
     }
     lv_obj_set_pos(view.cat.img, 56, 82);
     view.status = label(view.root, 229, &dash_font_zh16, T_TEXT);
-    view.number = label(view.root, 249, &lv_font_montserrat_48, T_ACCENT);
+    view.number = label(view.root, 249, &dash_font_ota48, T_ACCENT);
     lv_obj_set_height(view.number, 56);
     view.bar = lv_bar_create(view.root);
     lv_obj_set_pos(view.bar, 32, 309);

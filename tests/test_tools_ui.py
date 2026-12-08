@@ -110,7 +110,9 @@ def main():
         # A language rebuild keeps the sign up; leaving Tools takes it down.
         assert frame("--sign", "dnd", "--swipe", "lang") == frame("--sign", "dnd", "--lang", "en")
         _, out = run("--sign", "brb", "--knob", "click;click;click")
-        assert frame("--sign", "brb", "--knob", "click;click;click") == frame("--knob", "click;click;click")
+        # (On the room itself single clicks act at once and pet Kiki, so compare with the plain room.)
+        assert frame("--sign", "brb", "--knob", "click;click;click") == frame()
+        assert frame("--knob", "click") != frame()
 
         # Now Playing: the room bubble opens the music page; stop and garbage change nothing else.
         song = "夜曲 - 周杰伦"

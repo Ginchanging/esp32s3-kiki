@@ -3475,6 +3475,17 @@ static void knob_click(void)
     toast(buf);
 }
 
+/* Screens where a single click acts at once instead of waiting 350 ms for a
+ * possible triple click (home): the room, where home is already shown, the
+ * control center and the clock, which close on a click, and the arcade, where
+ * games need an instant response. */
+static bool knob_click_immediate(void)
+{
+    if (dash_cc_ui_is_open() || dash_clock_ui_is_open()) return true;
+    if (ui.page == DASH_PAGE_ROOM) return true;
+    return ui.page == DASH_PAGE_TOOLS && ui.tool == DASH_TOOL_ARCADE;
+}
+
 static void knob_flush_clicks(void)
 {
     unsigned clicks = knob.clicks;
@@ -3558,6 +3569,11 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
         knob_bri_commit();
         break;
     case DASH_KNOB_CLICK: {
+        if (knob_click_immediate()) {
+            knob_flush_clicks(); /* clicks queued before the screen changed come first */
+            knob_click();
+            break;
+        }
         if (++knob.clicks == 3) {
             knob_cancel_clicks();
             dash_ui_set_page(DASH_PAGE_ROOM, ui.page == DASH_PAGE_GITHUB);
