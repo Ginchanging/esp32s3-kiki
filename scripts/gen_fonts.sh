@@ -5,6 +5,7 @@
 #   dash_font_zh12  : only the UI's own Chinese chars + ASCII, 12px (small labels)
 #   dash_font_zh20  : only the UI's own Chinese chars + ASCII, 20px (titles)
 #   dash_font_clock : digits and ':' only, 48px (big clock)
+#   dash_font_ota48 : digits and '%' copied from LVGL's Montserrat 48 (OTA progress)
 # LV_SYMBOL_* icons come from the Montserrat fallback set on each font.
 # Re-run after adding Chinese text to components/dash_ui or components/dash_model,
 # or after renaming a device in server/mihome.json.
@@ -89,4 +90,6 @@ $CONV --size 160 --bpp 4 --format lvgl --font "$FONTS/NotoSansSC-Bold.otf" \
   --symbols "0123456789" \
   --lv-font-name dash_font_num160 --lv-include lvgl.h \
   -o "$OUT/dash_font_num160.c"
+python3 -I "$ROOT/scripts/subset_lv_font.py" "$ROOT/third_party/lvgl/src/font/lv_font_montserrat_48.c" \
+  "%0123456789" dash_font_ota48 > "$OUT/dash_font_ota48.c"
 ls -l "$OUT"

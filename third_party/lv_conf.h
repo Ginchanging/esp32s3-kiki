@@ -1072,7 +1072,10 @@
 #define LV_FONT_MONTSERRAT_46 0
 
 /** Montserrat 48 */
-#define LV_FONT_MONTSERRAT_48 1
+/* ESPdev: the firmware uses dash_font_ota48, its digits and '%' copied by
+ * scripts/subset_lv_font.py (saves ~90 KB of flash). The simulator keeps the full font
+ * so tests/test_ota_font.c can check that both render the same pixels. */
+#define LV_FONT_MONTSERRAT_48 DASH_LV_SIM
 
 /** Montserrat 28 (compressed) */
 #define LV_FONT_MONTSERRAT_28_COMPRESSED 0
