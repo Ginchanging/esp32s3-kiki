@@ -400,6 +400,7 @@ void app_ota_poll(const char *token, char *scratch, int capacity)
     if (can_download) s->ota = (dash_ota_status_t){DASH_OTA_DOWNLOADING, 0, bytes, 0};
     app_unlock(can_download);
     if (!can_download) { cJSON_Delete(root); next_check = now + 5000; return; }
+    app_player_request(DASH_PLAYER_STOP, -1);
     char digest_copy[65], elf_copy[65];
     memcpy(digest_copy, digest, 65);
     memcpy(elf_copy, elf, 65);

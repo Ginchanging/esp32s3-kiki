@@ -190,6 +190,18 @@ void app_ext_play_sfx(int sfx);
 /* Speaker volume 0..100 % for the extension (control center; 50 = its original loudness). Never
  * blocks; the extension task sends it, repeats it, and resends it to a restarted extension. */
 void app_ext_set_volume(int pct);
+/* A UDP socket connected to the extension (KEX1 port), or -1 when not on its hotspot. */
+int app_ext_open_gateway(void);
+void app_ext_wake(void); /* run the extension task's loop now */
+
+/* Kiki's records (app_player.c). track is the library index for DASH_PLAYER_PLAY. Any task. */
+void app_player_request(dash_player_action_t action, int track);
+void app_player_fetch(const char *token, char *scratch, int capacity); /* fetch task */
+/* Extension task: cycle = its regular 200 ms pass; linked = on the hotspot with a gateway;
+ * sensor_ok = KEX1 polls answered recently. */
+void app_player_ext_tick(bool cycle, bool linked, bool sensor_ok);
+void app_player_chime(void); /* the timer chime pauses a playing record */
+void app_player_print_status(const char *prefix);
 
 /* Hub endpoint; the certificate is pinned (main/certs/hub.pem). */
 #define DASH_HUB_BASE "https://8.138.182.186:8443"

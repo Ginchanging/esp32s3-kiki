@@ -225,6 +225,7 @@ void dash_state_init(dash_state_t *st)
     memset(st, 0, sizeof(*st));
     st->net = DASH_NET_BOOTING;
     dash_health_init(&st->health);
+    dash_player_init(&st->player);
     for (int i = 0; i < DASH_WEIGHT_DAYS; ++i) {
         st->weight_hist[i] = DASH_NONE16;
     }

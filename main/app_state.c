@@ -229,7 +229,8 @@ bool app_music_arrived(const char *payload, size_t len, int64_t now, bool replay
     if (!dash_music_parse(payload, len, now, &m, &sent_ts)) return false;
     if (replayed && m.playing && !dash_music_replay_ok(sent_ts, now)) return false;
     dash_state_t *st = app_lock();
-    st->music = m;
+    st->mac_music = m;
+    dash_player_now_playing(&st->player, &st->mac_music, &st->music); /* the speaker's record wins */
     app_unlock(true);
     return true;
 }

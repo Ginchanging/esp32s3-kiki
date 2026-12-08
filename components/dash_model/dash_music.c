@@ -130,6 +130,10 @@ bool dash_music_replay_ok(int64_t sent_ts, int64_t now)
 bool dash_music_active(const dash_music_t *m, int64_t now, uint16_t *elapsed_s)
 {
     if (!m->playing || !m->updated_at || now < m->updated_at - 60) return false;
+    if (m->src == DASH_MUSIC_SRC_KIKI) {
+        if (elapsed_s) *elapsed_s = m->elapsed_s; /* the speaker supplies its actual position */
+        return true;
+    }
     int64_t since = now > m->updated_at ? now - m->updated_at : 0;
     if (m->duration_s) {
         int64_t remaining = m->duration_s > m->elapsed_s ? m->duration_s - m->elapsed_s : 0;

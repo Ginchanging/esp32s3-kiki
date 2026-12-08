@@ -469,6 +469,7 @@ void ui_task(void *arg)
     }
     dash_ui_set_pomo_cb(save_pomo);
     dash_ui_set_mi_cb(app_request_mi); /* taps on the 米家 page; the fetch task sends them */
+    dash_ui_set_player_cb(app_player_request);
     dash_ui_set_calendar_cb(app_request_calendar);
     dash_ui_set_action_cb(app_request_action);
     dash_ui_set_wifi_cb(app_wifi_request);

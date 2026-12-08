@@ -16,6 +16,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "ext_audio.h"
+#include "ext_music.h"
 #include "ext_ota.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -353,6 +354,12 @@ static void serve(int fd)
             sendto(fd, &info, sizeof(info), 0, (struct sockaddr *)&from, from_len);
             continue;
         }
+        if (len == sizeof(in.request) && ntohl(in.request.magic) == KIKI_EXT_MUSIC_MAGIC) {
+            kiki_ext_music_t music = {.magic = in.request.magic, .nonce = in.request.nonce};
+            ext_music_command(ntohl(in.request.command), &music);
+            sendto(fd, &music, sizeof(music), 0, (struct sockaddr *)&from, from_len);
+            continue;
+        }
         if (len != sizeof(in.request) || ntohl(in.request.magic) != KIKI_EXT_MAGIC) continue;
         uint32_t command = ntohl(in.request.command);
         if (command >= KIKI_EXT_SFX_FIRST && command <= KIKI_EXT_SFX_LAST) {
@@ -462,6 +469,7 @@ static bool init_softap(void)
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED, admit_client, NULL));
     ESP_ERROR_CHECK(xTaskCreate(router_task, "router", 4096, NULL, 3, NULL) == pdPASS ?
                     ESP_OK : ESP_ERR_NO_MEM);
+    ext_music_start(ap, wifi_password);
     ext_ota_start(ap, wifi_password);
     /* Wider Wi-Fi replies and the one-time NVS write for the learned main board. */
     ESP_ERROR_CHECK(xTaskCreate(local_task, "ext_local", 6144, NULL, 3, NULL) == pdPASS ?
@@ -522,6 +530,7 @@ static bool command(char *line)
                snapshot.radar_count ? (int)ntohl(snapshot.radar[ntohl(snapshot.radar_count) - 1].distance_cm) : -1,
                atomic_load(&listener_ready), atomic_load(&listener_error), atomic_load(&local_replies),
                ext_audio_volume() * KIKI_EXT_VOLUME_STEP);
+        ext_music_print_status(PREFIX);
     } else if (!strcmp(line, "EXT UPSTREAM RESUME")) {
         bool queued = ap && campus_net_request_hold(UINT64_MAX, false);
         printf(PREFIX "ext_upstream queued=%d\n", queued);

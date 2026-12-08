@@ -24,6 +24,7 @@
  *   SIT [status|on|off|range <cm>|demo]   desk-presence radar and reminder
  *   MUSIC <hex>|off       inject a Now Playing payload (JSON or "title - artist", UTF-8)
  *   COVER demo|off        labelled demo cover for the song shown (checks colours on the panel)
+ *   PLAY [<1..8>|toggle|pause|resume|next|prev|stop|lib]   Kiki's records on the extension's speaker
  *   SIGN off|dnd|onair|brb|sleep | custom <hex>   full-screen status sign (custom text: NVS dash/sign_text)
  *   WHEEL <hex>|reset     custom decision-wheel options, comma-separated UTF-8 (NVS dash/wheel)
  *   VOL <0..100>|mute|unmute   speaker volume on the extension, as in the control center
@@ -230,6 +231,36 @@ bool app_cmd_handle(char *line)
         int n = !strcmp(line + 6, "off") ? snprintf(text, sizeof(text), "off") : unhex(line + 6, text, sizeof(text));
         bool ok = n > 0 && app_music_arrived(text, (size_t)n, time(NULL), false);
         printf(P "music %s\n", ok ? "injected=1" : "error=invalid_input");
+        return true;
+    }
+    if (!strcmp(line, "PLAY") || !strncmp(line, "PLAY ", 5)) {
+        const char *arg = line[4] ? line + 5 : "";
+        static const struct { const char *name; dash_player_action_t action; } words[] = {
+            {"toggle", DASH_PLAYER_TOGGLE}, {"pause", DASH_PLAYER_PAUSE}, {"resume", DASH_PLAYER_RESUME},
+            {"next", DASH_PLAYER_NEXT}, {"prev", DASH_PLAYER_PREV}, {"stop", DASH_PLAYER_STOP},
+            {"lib", DASH_PLAYER_REFRESH},
+        };
+        dash_player_action_t action = 0;
+        int track = -1;
+        for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+            if (!strcmp(arg, words[i].name)) action = words[i].action;
+        }
+        if (!action && arg[0] >= '1' && arg[0] < '1' + DASH_PLAYER_TRACKS && !arg[1]) {
+            action = DASH_PLAYER_PLAY;
+            track = arg[0] - '1';
+        }
+        if (action) app_player_request(action, track);
+        if (arg[0] && !action) {
+            printf(P "player error=invalid_input\n");
+            return true;
+        }
+        app_player_print_status(P);
+        dash_state_t *st = app_lock(); /* titles stay off the serial log; ids identify the songs */
+        for (int i = 0; i < st->player.count; ++i) {
+            printf(P "player track=%d id=%s duration_s=%u cover=%d\n", i + 1, st->player.tracks[i].id,
+                   st->player.tracks[i].duration_s, st->player.tracks[i].cover[0] != 0);
+        }
+        app_unlock(false);
         return true;
     }
     if (!strcmp(line, "COVER demo") || !strcmp(line, "COVER off")) {
@@ -513,6 +544,7 @@ bool app_cmd_handle(char *line)
         app_sensor_print_status(P);
         app_sit_print_status(P);
         app_led_print_status(P);
+        app_player_print_status(P);
         return true;
     }
     return false;

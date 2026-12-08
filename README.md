@@ -122,6 +122,7 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 | `fixtures/` | 模拟数据，模拟器和板子的 `demo` 命令共用 |
 | `server/` | hub/agent 程序 `dashd.py`、systemd 单元、`deploy.sh`（`secrets/` 和 `certs/hub.key` 不入库）；`homeassistant/` 和 `mihome.json` 是米家接入 |
 | `campus.py`、`esp.sh` | Mac 上的工具（Windows 上仍可用 `esp.ps1`） |
+| `hardware/carrier/` | 主板和副板共用的嘉立创底板（KiCad 10）。改 `board_spec.py` 后运行 `build.sh` 重新生成 |
 
 ## 日常命令（Mac）
 
@@ -159,6 +160,8 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 ./esp.sh sign custom "午饭去啦，一点回来"   # 自定义状态牌文字（保存在板子上）
 ./esp.sh wheel "猪脚饭,麻辣烫,拉面,轻食"   # 决策转盘的自定义选项（2–8 项）；wheel reset 删除
 ./esp.sh music "晴天" "周杰伦"  # 本地测试「正在听」；music off 清除
+./esp.sh songs list          # 查看 Kiki 唱片曲库
+./esp.sh play 1              # 用副板喇叭播放曲库中的第一首
 ./esp.sh ext sfx 1           # 副板喇叭试听音效（1–7，见下方副板接线）
 ./esp.sh vol 70              # 喇叭音量 0–100（50 = 原来的音量）；vol mute / vol unmute
 ./esp.sh cc open             # 打开 / 关闭（cc close）首页下拉的控制中心，方便镜像截图
@@ -264,7 +267,25 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 - `--once --dry-run --save-cover c.rgb565` 只转换不上传，可以用 `./build-sim/dash_sim --tool music --cover c.rgb565` 在模拟器里预览。
 - 连上板子后，`./esp.sh cover demo` 会给当前歌曲贴一张带 DEMO 标记的演示封面，用来检查屏幕颜色；`./esp.sh cover off` 撤掉。
 
-**全屏播放**：在听歌页点上半部分（黑胶和频谱那块），或者短按旋钮，就进入全屏。再点一下屏幕任意位置，或者再短按一次旋钮，就退出。歌停了、离开工具箱或开始 OTA 时会自动退出。
+**全屏播放**可通过点击听歌页上半部分的唱片进入。显示 Mac 正在播放的歌时也可以短按旋钮进入。点屏幕任意位置或短按旋钮即可退出。歌停了、离开工具箱或开始 OTA 时会自动退出。
+
+## Kiki 唱片机
+
+在「工具箱 → 音乐 → 唱片」点一首歌，就能用副板的喇叭播放。主板需要连上副板热点，两块板都需支持唱片机。歌单和播放页都可切歌和暂停。歌单里转旋钮选歌、按一下播放。播放页里转旋钮切歌、按一下暂停或继续。控制中心的音乐卡片也可以暂停和继续。
+
+```sh
+./esp.sh songs preview "$HOME/Music/歌曲.flac"    # 在 Mac 试听转码后的开头 30 秒
+./esp.sh songs add "$HOME/Music/歌曲.flac"        # 读取内嵌歌名、歌手与封面并上传
+./esp.sh songs list                              # 查看曲序、时长和歌曲 ID
+./esp.sh play lib                                # 让主板重新读取曲库
+./esp.sh play 1                                  # 播放第一首
+./esp.sh play pause                              # 也支持 resume、next、prev、stop
+./esp.sh songs rm <id>                           # 从曲库删除指定曲目
+```
+
+`songs add` 支持一次传多个 FLAC。可用 `--cover 图片` 为单曲指定封面，或加 `--no-cover` 跳过封面。歌单最多 8 首。歌曲在 Mac 转为 22.05 kHz 单声道 IMA ADPCM，通过 SSH 存在 hub 的私有曲库里。主板凭设备令牌下载并转发，副板的 PSRAM 保留一首（最多 6 MiB，约 9 分钟），断电清空。
+
+曲目按顺序循环。睡眠和番茄钟结束时会暂停，手动继续即可。勿扰与夜间模式下仍可听歌，音量和静音即时生效。两块板开始 OTA 时都会停止播放。
 
 ## Muse 提醒
 

@@ -136,7 +136,19 @@ def main():
         _, out = run(*music, "--swipe", stage + ";200,160,30,160")
         assert "page 3 -> 3  tool music -> music" in out.splitlines()[-2], out
         assert frame(*music, "--swipe", stage + ";200,160,30,160") == normal
-        assert frame("--tool", "music", "--swipe", stage) == frame("--tool", "music")  # nothing playing
+        empty = ("--tool", "music", "--player", "empty")
+        assert frame(*empty, "--swipe", stage) == frame(*empty)  # nothing playing, no records: no full screen
+        # Nothing playing: the music tool is Kiki's record list; a tap on a song plays it on the speaker.
+        _, out = run("--tool", "music", "--swipe", stage + ";wait:300")
+        assert "[sim] player action=1 track=1" in out, out  # the second card sits under the old stage
+        started = frame("--tool", "music", "--swipe", stage + ";wait:300")
+        assert started != frame("--tool", "music") and started != frame("--tool", "music", "--player", "paused:2")
+        _, out = run("--tool", "music", "--player", "demo", "--swipe", "tap:120,273,1;wait:300")
+        assert "[sim] player action=2 track=-1" in out, out
+        _, out = run("--tool", "music", "--player", "playing:1", "--swipe", "tap:192,273,1;wait:300")
+        assert "[sim] player action=3 track=-1" in out, out
+        _, out = run("--tool", "music", "--player", "playing:1", "--focus", "sleep")
+        assert "[sim] player action=5 track=-1" in out, out
         _, out = run(*music, "--knob", "click;wait:600", "--swipe", BACK)
         assert "tool music -> music" in out, out  # the back button is covered too
         # With a cover: the sleeve on the stage, the cover full screen, the vinyl without one.
