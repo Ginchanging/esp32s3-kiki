@@ -127,8 +127,7 @@ static struct {
     bool sit_pending, sit_demo;
 
     int page;
-    bool have_last;
-    dash_state_t last;
+    bool have_last; /* last_state holds the newest dash_ui_update() state */
     int64_t last_now;
     dash_ui_lang_cb_t lang_cb;
     dash_ui_pomo_cb_t pomo_cb;
@@ -144,7 +143,11 @@ static struct {
     int64_t time_offset;
     uint32_t wake_until;
     bool night;
-} ui = {.debug_activity = -1, .debug_night = -1, .last_activity = -1};
+} ui; /* dash_ui_create() sets the -1 defaults after its memset */
+
+/* The newest state from dash_ui_update(), 10 KiB: allocated once with lv_malloc
+ * (PSRAM on the board) instead of internal RAM, and kept across language rebuilds. */
+static dash_state_t *last_state;
 
 static dash_ui_sfx_cb_t sfx_cb;
 
@@ -546,7 +549,7 @@ static int current_activity(void)
     if (ui.debug_activity >= 0) {
         return ui.debug_activity;
     }
-    if (!ui.have_last || !ui.last.clock_valid) {
+    if (!ui.have_last || !last_state->clock_valid) {
         return DASH_ACT_FREE;
     }
     return dash_schedule_at(routine_now(), NULL, NULL);
@@ -596,7 +599,7 @@ static dash_cat_mood_t current_mood(const dash_state_t *st, int64_t now, char *l
 static void touch_report(void)
 {
     char buf[128], tmp[40];
-    const dash_state_t *st = &ui.last;
+    const dash_state_t *st = last_state;
     dash_lang_t lang = dash_i18n_get();
     switch (ui.touch_idx++ % 4) {
     case 0:
@@ -707,7 +710,7 @@ static void show_tool_view(void)
     lv_obj_set_scrollable(ui.tv, ui.tool == DASH_TOOL_NONE);
     if (ui.tool == DASH_TOOL_SIT) dash_sit_ui_update(&ui.sit_status);
     if (ui.tool == DASH_TOOL_WIFI) dash_wifi_ui_update(&ui.wifi_status);
-    if (ui.tool == DASH_TOOL_MUSIC && ui.have_last) dash_music_ui_update(&ui.last.music, &ui.last.player, ui.last_now);
+    if (ui.tool == DASH_TOOL_MUSIC && ui.have_last) dash_music_ui_update(&last_state->music, &last_state->player, ui.last_now);
 }
 
 static void select_tool(dash_tool_t tool)
@@ -730,7 +733,7 @@ static void root_page_changed(int page)
     dash_menu_focus_clear();
     if (ui.mi_unlock_id[0]) {
         ui.mi_unlock_id[0] = '\0';
-        update_mihome(&ui.last);
+        update_mihome(last_state);
     }
     ui.page = page;
     if (ui.tool != DASH_TOOL_NONE) {
@@ -827,7 +830,7 @@ static void cc_open(bool anim)
     knob_page_leave();
     ui.wake_until = tick_now() + 30000; /* the panel is not dimmed; the room behind wakes too */
     dash_cc_ui_open(ui.scr, anim);
-    if (ui.have_last) dash_cc_ui_update(&ui.last, ui.last_now);
+    if (ui.have_last) dash_cc_ui_update(last_state, ui.last_now);
 }
 
 /* The first and last tiles cannot scroll outwards, so a swipe there is not taken by the
@@ -1210,15 +1213,15 @@ static int github_index(const dash_state_t *st, int64_t id)
 
 static void github_focus(int index, bool reveal)
 {
-    ui.gh_selected = index >= 0 ? ui.last.runs[index].id : 0;
+    ui.gh_selected = index >= 0 ? last_state->runs[index].id : 0;
     if (reveal && index >= 0) lv_obj_scroll_to_view(ui.runs[index].row, LV_ANIM_OFF);
 }
 
 static void github_open(int index)
 {
-    if (ui.page != DASH_PAGE_GITHUB || action.panel || dash_ota_ui_active() || !ui.last.have_hub ||
-        index < 0 || index >= ui.last.run_count) return;
-    const dash_run_t *run = &ui.last.runs[index];
+    if (ui.page != DASH_PAGE_GITHUB || action.panel || dash_ota_ui_active() || !last_state->have_hub ||
+        index < 0 || index >= last_state->run_count) return;
+    const dash_run_t *run = &last_state->runs[index];
     if (run->id <= 0 || run->attempt <= 0) return;
     knob_cancel_clicks();
     github_focus(index, true);
@@ -1247,11 +1250,11 @@ static void github_turn(int steps)
             }
         }
         action.focus = focus;
-    } else if (ui.last.have_hub && ui.last.run_count) {
-        int index = github_index(&ui.last, ui.gh_selected);
+    } else if (last_state->have_hub && last_state->run_count) {
+        int index = github_index(last_state, ui.gh_selected);
         int64_t target = (index < 0 ? 0 : index) + (int64_t)steps;
         if (target < 0) target = 0;
-        if (target >= ui.last.run_count) target = ui.last.run_count - 1;
+        if (target >= last_state->run_count) target = last_state->run_count - 1;
         github_focus((int)target, true);
     }
 }
@@ -1465,11 +1468,11 @@ typedef enum { MI_TOGGLE_UNAVAILABLE, MI_TOGGLE_SENT, MI_TOGGLE_LOCKED } mi_togg
 /* Shared by the card button and knob click. */
 static mi_toggle_t mi_toggle(int i)
 {
-    if (i < 0 || i >= ui.last.mi_count || ui.mi_pend[i].active) {
+    if (i < 0 || i >= last_state->mi_count || ui.mi_pend[i].active) {
         return MI_TOGGLE_UNAVAILABLE;
     }
-    const dash_mi_dev_t *d = &ui.last.mi[i];
-    if (!ui.last.mi_ok || !d->online || (d->kind != DASH_MI_LAMP && d->kind != DASH_MI_SWITCH)) {
+    const dash_mi_dev_t *d = &last_state->mi[i];
+    if (!last_state->mi_ok || !d->online || (d->kind != DASH_MI_LAMP && d->kind != DASH_MI_SWITCH)) {
         return MI_TOGGLE_UNAVAILABLE;
     }
     if (mi_needs_unlock(d) && !mi_is_unlocked(d)) {
@@ -1483,7 +1486,7 @@ static mi_toggle_t mi_toggle(int i)
     if (ui.mi_cb) {
         ui.mi_cb(d->id, !d->on, -1);
     }
-    update_mihome(&ui.last);
+    update_mihome(last_state);
     return MI_TOGGLE_SENT;
 }
 
@@ -1497,10 +1500,10 @@ static void mi_btn_clicked(lv_event_t *e)
 static void mi_lock_clicked(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (ui.page != DASH_PAGE_MI || !ui.last.mi_ok || i < 0 || i >= ui.last.mi_count || ui.mi_pend[i].active) {
+    if (ui.page != DASH_PAGE_MI || !last_state->mi_ok || i < 0 || i >= last_state->mi_count || ui.mi_pend[i].active) {
         return;
     }
-    const dash_mi_dev_t *d = &ui.last.mi[i];
+    const dash_mi_dev_t *d = &last_state->mi[i];
     if (!d->online || !mi_needs_unlock(d)) {
         return;
     }
@@ -1510,7 +1513,7 @@ static void mi_lock_clicked(lv_event_t *e)
         snprintf(ui.mi_unlock_id, sizeof(ui.mi_unlock_id), "%s", d->id);
         ui.mi_unlock_until = tick_now() + MI_UNLOCK_MS;
     }
-    update_mihome(&ui.last);
+    update_mihome(last_state);
 }
 
 static void mi_lock_draw(lv_event_t *e)
@@ -1778,7 +1781,7 @@ static void rebuild(void)
     lv_screen_load(ui.scr);
     lv_obj_delete(blank);
     if (ui.have_last) {
-        dash_ui_update(&ui.last, ui.last_now);
+        dash_ui_update(last_state, ui.last_now);
     } else {
         sit_sync();
     }
@@ -2679,6 +2682,8 @@ void dash_ui_create(lv_display_t *disp, dash_lang_t lang)
     dash_ui_lang_cb_t lcb = ui.lang_cb;
     dash_ui_pomo_cb_t pcb = ui.pomo_cb;
     dash_ui_mi_cb_t mcb = ui.mi_cb;
+    if (!last_state) last_state = lv_malloc_zeroed(sizeof(*last_state));
+    LV_ASSERT_MALLOC(last_state);
     memset(&ui, 0, sizeof(ui));
     ui.debug_activity = ui.debug_night = ui.last_activity = -1;
     ui.tool_focus = DASH_TOOL_POMODORO;
@@ -2701,8 +2706,8 @@ void dash_ui_create(lv_display_t *disp, dash_lang_t lang)
 
 void dash_ui_update(const dash_state_t *st, int64_t now)
 {
-    if (st != &ui.last) {
-        ui.last = *st;
+    if (st != last_state) {
+        *last_state = *st;
     }
     ui.have_last = true;
     ui.last_now = now;
@@ -2715,17 +2720,17 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
     update_pomodoro();
     update_mail(st, now);
     update_mihome(st);
-    dash_calendar_ui_update(&ui.last.calendar, now, st->clock_valid);
-    dash_health_ui_update(&ui.last.health, now, st->clock_valid);
+    dash_calendar_ui_update(&last_state->calendar, now, st->clock_valid);
+    dash_health_ui_update(&last_state->health, now, st->clock_valid);
     int64_t sky_now = routine_now();
     if (ui.debug_night == 1) sky_now += (23 - ((sky_now + DASH_TZ_OFFSET_S)/3600)%24)*3600;
-    if (ui.tool == DASH_TOOL_MUSIC) dash_music_ui_update(&ui.last.music, &ui.last.player, now);
+    if (ui.tool == DASH_TOOL_MUSIC) dash_music_ui_update(&last_state->music, &last_state->player, now);
     dash_sign_ui_tick();
-    dash_cc_ui_update(&ui.last, now);
-    dash_clock_ui_update(&ui.last, now, ui.night);
+    dash_cc_ui_update(last_state, now);
+    dash_clock_ui_update(last_state, now, ui.night);
     dash_ota_ui_update(&st->ota);
     if (focus_finished) {
-        if (ui.last.music.src == DASH_MUSIC_SRC_KIKI) dash_music_ui_player(DASH_PLAYER_PAUSE, -1);
+        if (last_state->music.src == DASH_MUSIC_SRC_KIKI) dash_music_ui_player(DASH_PLAYER_PAUSE, -1);
         play_ui_sfx(DASH_SFX_POMO_DONE);
     }
     sit_sync();
@@ -2742,7 +2747,7 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
         dash_flight_ui_interrupt();
     }
     /* The outdoor scene would play hidden under the control center: it waits like for a popup. */
-    dash_flight_ui_update(&ui.last.flights, now, sky_now, dash_ui_alert_active() || dash_ui_flight_held());
+    dash_flight_ui_update(&last_state->flights, now, sky_now, dash_ui_alert_active() || dash_ui_flight_held());
     sleep_sync();
 }
 
@@ -3263,11 +3268,11 @@ static void toast(const char *text)
 static int knob_lamp(void)
 {
     int sw = -1;
-    for (int i = 0; i < ui.last.mi_count; ++i) {
-        if (ui.last.mi[i].kind == DASH_MI_LAMP) {
+    for (int i = 0; i < last_state->mi_count; ++i) {
+        if (last_state->mi[i].kind == DASH_MI_LAMP) {
             return i;
         }
-        if (ui.last.mi[i].kind == DASH_MI_SWITCH && sw < 0) {
+        if (last_state->mi[i].kind == DASH_MI_SWITCH && sw < 0) {
             sw = i;
         }
     }
@@ -3285,16 +3290,16 @@ static void knob_bri_commit(void)
     }
     knob.bri_active = false;
     int i = knob.bri_dev;
-    if (i < 0 || i >= ui.last.mi_count) {
+    if (i < 0 || i >= last_state->mi_count) {
         return;
     }
-    dash_mi_dev_t *d = &ui.last.mi[i];
+    dash_mi_dev_t *d = &last_state->mi[i];
     d->on = true; /* optimistic; the hub's answer replaces it */
     d->bri = (int8_t)knob.bri;
     if (ui.mi_cb) {
         ui.mi_cb(d->id, 1, knob.bri);
     }
-    update_mihome(&ui.last);
+    update_mihome(last_state);
 }
 
 static void knob_bri_idle(lv_timer_t *t)
@@ -3308,11 +3313,11 @@ static void knob_bri_turn(int steps)
 {
     char buf[64], pct[8];
     int i = knob_lamp();
-    if (i < 0 || !ui.last.mi_ok || !ui.last.mi[i].online || ui.last.mi[i].kind != DASH_MI_LAMP) {
+    if (i < 0 || !last_state->mi_ok || !last_state->mi[i].online || last_state->mi[i].kind != DASH_MI_LAMP) {
         toast(i < 0 ? dash_tr(S_KNOB_NO_LAMP) : dash_tr(S_MI_OFFLINE));
         return;
     }
-    const dash_mi_dev_t *d = &ui.last.mi[i];
+    const dash_mi_dev_t *d = &last_state->mi[i];
     if (!knob.bri_active || knob.bri_dev != i) {
         knob.bri_dev = i;
         knob.bri = d->on && d->bri > 0 ? d->bri : 0; /* from off: the first step lights it dimly */
@@ -3430,7 +3435,7 @@ static void knob_click(void)
     }
     if (ui.page == DASH_PAGE_GITHUB) {
         if (action.panel) action_activate(action.focus);
-        else github_open(github_index(&ui.last, ui.gh_selected));
+        else github_open(github_index(last_state, ui.gh_selected));
         return;
     }
     if (ui.page == DASH_PAGE_TOOLS) {
@@ -3453,7 +3458,7 @@ static void knob_click(void)
         toast(dash_tr(S_KNOB_NO_LAMP));
         return;
     }
-    const dash_mi_dev_t *d = &ui.last.mi[i];
+    const dash_mi_dev_t *d = &last_state->mi[i];
     bool will_on = !d->on;
     mi_toggle_t result = mi_toggle(i);
     if (result == MI_TOGGLE_LOCKED) {
@@ -3481,7 +3486,7 @@ static void knob_click_timeout(lv_timer_t *timer)
 {
     (void)timer;
     knob_flush_clicks();
-    if (ui.have_last) dash_ui_update(&ui.last, ui.last_now);
+    if (ui.have_last) dash_ui_update(last_state, ui.last_now);
 }
 
 void dash_ui_knob(dash_knob_ev_t ev, int steps)
@@ -3584,7 +3589,7 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
     }
     }
     if (ui.have_last) {
-        dash_ui_update(&ui.last, ui.last_now);
+        dash_ui_update(last_state, ui.last_now);
     }
 }
 
@@ -3743,7 +3748,7 @@ void dash_ui_clock_open(void)
     if (!ui.scr || dash_ota_ui_active()) return;
     dash_cc_ui_close(false);
     dash_sign_ui_show(NULL, DASH_SIGN_OFF);
-    if (ui.have_last) dash_clock_ui_update(&ui.last, ui.last_now, ui.night);
+    if (ui.have_last) dash_clock_ui_update(last_state, ui.last_now, ui.night);
     dash_clock_ui_show(ui.scr);
 }
 
@@ -3781,7 +3786,7 @@ void dash_ui_debug_activity(int activity)
 {
     ui.debug_activity = activity >= 0 && activity < DASH_ACT_COUNT ? activity : -1;
     if (ui.have_last) {
-        dash_ui_update(&ui.last, ui.last_now);
+        dash_ui_update(last_state, ui.last_now);
     }
 }
 
@@ -3789,7 +3794,7 @@ void dash_ui_debug_night(int mode)
 {
     ui.debug_night = mode;
     if (ui.have_last) {
-        dash_ui_update(&ui.last, ui.last_now);
+        dash_ui_update(last_state, ui.last_now);
     }
 }
 
@@ -3807,7 +3812,7 @@ void dash_ui_debug_time_offset(int64_t seconds)
 {
     ui.time_offset = seconds;
     if (ui.have_last) {
-        dash_ui_update(&ui.last, ui.last_now);
+        dash_ui_update(last_state, ui.last_now);
     }
 }
 
@@ -3847,6 +3852,6 @@ void dash_ui_flight_bubble(bool playing)
     } else if (ui.flight_bubble) {
         ui.flight_bubble = false;
         ui.bubble_until = 0;
-        if (ui.have_last) update_home(&ui.last, ui.last_now, dash_freshness(&ui.last, ui.last_now));
+        if (ui.have_last) update_home(last_state, ui.last_now, dash_freshness(last_state, ui.last_now));
     }
 }

@@ -54,13 +54,14 @@ dash_idle_state_t dash_idle_at(int64_t utc)
         ball = yarn_start(seed, block, &ball_duration);
         if (ball >= 0 && ball < start+duration && ball+ball_duration > start) return out;
     }
-    if ((choice >> 8) % 4 == 0) {
-        int gesture = DASH_IDLE_GROOM+(int)((choice >> 12) % 2);
-        int length = gesture == DASH_IDLE_GROOM ? 6+(int)((choice >> 16) % 5)
-                                               : 2+(int)((choice >> 16) % 3);
+    /* A brief yawn in one base segment in eight. The paw-licking groom that
+     * shared these slots was removed at the user's request; its slots stay quiet,
+     * so every other moment of the timeline is unchanged. */
+    if ((choice >> 8) % 4 == 0 && (choice >> 12) % 2 == 1) {
+        int length = 2+(int)((choice >> 16) % 3);
         int offset = 20+(int)((choice >> 20) % 20);
         if (sec >= start+offset && sec < start+offset+length) {
-            out.kind = (dash_idle_kind_t)gesture;
+            out.kind = DASH_IDLE_YAWN;
             out.started_at = midnight+start+offset;
             out.elapsed_s = (uint16_t)(sec-start-offset);
             out.duration_s = (uint16_t)length;

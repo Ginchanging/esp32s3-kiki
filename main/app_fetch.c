@@ -23,6 +23,12 @@ extern const char hub_pem_start[] asm("_binary_hub_pem_start");
 static char *body; /* fetch task only, also used by the OTA polls */
 static TaskHandle_t fetch_handle;
 
+unsigned app_fetch_stack_free(void)
+{
+    TaskHandle_t task = fetch_handle;
+    return task ? (unsigned)uxTaskGetStackHighWaterMark(task) : 0;
+}
+
 void app_fetch_wake(void)
 {
     TaskHandle_t task = fetch_handle;
@@ -332,6 +338,7 @@ void fetch_task(void *arg)
             fetch_action_detail(NULL);
             continue;
         }
+        app_muse_poll(); /* Bemfa MQTT: independent of the hub token and DEMO */
         bool token_changed = app_take_token_changed();
         if (!token_loaded || token_changed) {
             app_nvs_get_str("dash", "token", token, sizeof(token));

@@ -183,47 +183,48 @@ static void stop_client(void)
     }
 }
 
-void muse_task(void *arg)
+/* Called by the fetch task on every pass while online. It replaced a task of
+ * its own (4 KiB of internal stack) that slept nearly all the time: start the
+ * client once storage is ready, and start over when the UID changes. The client
+ * reconnects by itself after Wi-Fi drops, in its own task. */
+void app_muse_poll(void)
 {
+    static enum { MUSE_START, MUSE_NO_UID, MUSE_RUNNING } phase;
+    static int64_t retry_at_ms;
     static char uid[80];
-    for (;;) {
-        campus_net_wait_online(portMAX_DELAY);
-        if (!campus_net_storage_ready()) {
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            continue;
-        }
-        for (size_t i = 0; i < TOPIC_COUNT; ++i) {
-            bemfa_topic_t *topic = &topics[i];
-            topic->have_hash = topic->hash_key &&
-                               app_nvs_get_u32("muse", topic->hash_key, &topic->last_hash) == ESP_OK;
-        }
-        app_nvs_get_str("muse", "uid", uid, sizeof(uid));
-        if (!uid[0]) {
-            set_mqtt_state(false, false);
-            while (!app_take_bemfa_changed()) {
-                vTaskDelay(pdMS_TO_TICKS(1000));
-            }
-            continue;
-        }
-        esp_mqtt_client_config_t cfg = {
-            .broker.address.uri = MUSE_MQTT_URI,
-            .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
-            .credentials.client_id = uid,
-            .session.keepalive = 60,
-            .network.reconnect_timeout_ms = 5000,
-            .network.timeout_ms = 10000,
-        };
-        client = esp_mqtt_client_init(&cfg);
-        if (!client) {
-            vTaskDelay(pdMS_TO_TICKS(10000));
-            continue;
-        }
-        esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, on_event, NULL);
-        set_mqtt_state(true, false);
-        esp_mqtt_client_start(client); /* reconnects by itself after Wi-Fi drops */
-        while (!app_take_bemfa_changed()) {
-            vTaskDelay(pdMS_TO_TICKS(1000));
-        }
+    if (phase != MUSE_START) {
+        if (!app_take_bemfa_changed()) return;
         stop_client(); /* UID changed or cleared: start over */
+        phase = MUSE_START;
     }
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    if (now_ms < retry_at_ms || !campus_net_storage_ready()) return;
+    for (size_t i = 0; i < TOPIC_COUNT; ++i) {
+        bemfa_topic_t *topic = &topics[i];
+        topic->have_hash = topic->hash_key &&
+                           app_nvs_get_u32("muse", topic->hash_key, &topic->last_hash) == ESP_OK;
+    }
+    app_nvs_get_str("muse", "uid", uid, sizeof(uid));
+    if (!uid[0]) {
+        set_mqtt_state(false, false);
+        phase = MUSE_NO_UID;
+        return;
+    }
+    esp_mqtt_client_config_t cfg = {
+        .broker.address.uri = MUSE_MQTT_URI,
+        .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
+        .credentials.client_id = uid,
+        .session.keepalive = 60,
+        .network.reconnect_timeout_ms = 5000,
+        .network.timeout_ms = 10000,
+    };
+    client = esp_mqtt_client_init(&cfg);
+    if (!client) {
+        retry_at_ms = now_ms + 10000;
+        return;
+    }
+    esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, on_event, NULL);
+    set_mqtt_state(true, false);
+    esp_mqtt_client_start(client);
+    phase = MUSE_RUNNING;
 }

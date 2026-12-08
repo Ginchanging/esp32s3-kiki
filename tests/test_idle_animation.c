@@ -136,10 +136,6 @@ int main(void)
     dash_cat_set_ctx(&ctx);
     run(50);
     assert(shows(DASH_LOOK_NAP_SLEEP));
-    ctx.activity = DASH_ACT_WASH;
-    dash_cat_set_ctx(&ctx);
-    run(50);
-    assert(shows(DASH_LOOK_WASH));
 
     ctx.listening = true;
     dash_cat_set_ctx(&ctx);
@@ -167,9 +163,7 @@ int main(void)
     assert(dash_cat_force_look("fish"));
     run(50);
     assert(shows(DASH_LOOK_FISH));
-    assert(dash_cat_force_look("wash"));
-    run(50);
-    assert(shows(DASH_LOOK_WASH));
+    assert(!dash_cat_force_look("wash")); /* the paw-licking pose was removed */
     assert(dash_cat_force_look("auto"));
 
     dash_cat_react(DASH_CAT_REACT_SIT);

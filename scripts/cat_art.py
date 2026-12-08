@@ -159,25 +159,6 @@ def body_sit(arms_up=False, tail_kind="a", puff=False, head_angle=0):
     return L
 
 
-def body_groom():
-    """Head lowered toward a connected orange foreleg, with tiny cream toes."""
-    L = Layer()
-    tail(L, TAILS["a"])
-    L.ellipse(16, 24.5, 8.3, 6.8, "o")
-    L.ellipse(16, 25.5, 4.6, 4.6, "c")
-    head(L, cy=15.5, stripe_dy=2)
-    L.ellipse(12, 30, 2.4, 1.6, "c")
-    L.ellipse(20, 30, 2.4, 1.6, "c")
-    L.outline()
-    L.pixels("k", [(16, 29), (16, 30), (15, 31), (17, 31)])
-    paw = Layer()
-    paw.stroke([(23, 26), (21, 24), (18.5, 23)], 1.6, "o")
-    paw.ellipse(18, 22.5, 2.1, 1.6, "o")
-    paw.outline()
-    paw.pixels("c", [(17, 21), (18, 21)])
-    return compose(L, paw)
-
-
 def body_window(flick=False, side=-1):
     """A room-sized rear view, facing the upper-left window, head still.
 
@@ -524,13 +505,6 @@ def face(kind, cx=16, cy=13.5):
             F.pixels("k", [(ic - 1, ey + 4), (ic, ey + 4)])
         F.pixels("p", [(ic - 1, ey + 2), (ic, ey + 2)])
         F.pixels("p", [(ex_l - 3, ey + 3), (ex_l - 2, ey + 3), (ex_r + 3, ey + 3), (ex_r + 4, ey + 3)])
-    elif kind in ("groom", "groom_lick"):
-        for ex in (ex_l, ex_r):
-            F.pixels("k", [(ex-1, 15), (ex, 16), (ex+1, 16), (ex+2, 15)])
-        F.pixels("p", [(15, 18), (16, 18)])
-        F.pixels("k", [(15, 19), (16, 19)])
-        if kind == "groom_lick":
-            F.pixels("r", [(16, 20), (17, 20)])
     return F
 
 
@@ -772,7 +746,6 @@ SPRITES = {
     "body_sit": body_sit(),
     "body_sit_b": body_sit(tail_kind="b"),
     "body_hold": body_sit(arms_up=True),
-    "body_wash": body_groom(),
     "body_window": body_window(),
     "body_window_b": body_window(flick=True),
     "body_rest": body_loaf(),
@@ -800,7 +773,6 @@ SPRITES = {
     "face_sleep_smile": face("sleep_smile", *LOAF),
     "face_rest": face("rest", *LOAF),
     "face_rest_blink": face("rest_blink", *LOAF),
-    **{f"face_{k}": face(k) for k in ("groom", "groom_lick")},
     **{f"prop_{k}": prop(k) for k in ("fish", "book", "book_b", "sign", "bowl",
                                       "rope_over", "rope_under", "yarn", "heart", "sun",
                                       "sweat", "bang", "question", "note", "zzz", "zzz_b", "confetti", "confetti_b")},
@@ -819,13 +791,13 @@ LOOKS = [
     ("milk", "body_sit", "face_lick", "prop_bowl"), ("fish", "body_hold", "face_chew_b", "prop_fish"),
     ("read", "body_sit", "face_normal", "prop_book"), ("read 2", "body_sit", "face_normal", "prop_book_b"),
     ("code", "side_desk", "side_body"), ("code 2", "side_desk_b", "side_body_b"),
-    ("yarn", "body_sit_b", "face_happy", "prop_yarn"), ("wash", "body_wash", "face_groom_lick"),
+    ("yarn", "body_sit_b", "face_happy", "prop_yarn"),
     ("nap/sleep", "body_sleep", "face_sleep_closed", "prop_zzz"), ("sleep 2", "body_sleep_b", "face_sleep_closed", "prop_zzz_b"),
     ("sunbathe", "body_sleep", "face_sleep_smile", "prop_sun"), ("focus", "side_desk", "side_body", "side_phones"),
     ("CI pass", "body_jump", "face_jump", "prop_confetti"), ("CI pass 2", "body_jump_hi", "face_jump_hi", "prop_confetti_b"),
     ("Muse", "body_sit", "face_meow", "prop_sign"), ("meow", "body_sit", "face_meow", "prop_heart"),
     ("milk 2", "body_sit", "face_chew", "prop_bowl"), ("fish 2", "body_hold", "face_chew", "prop_fish"),
-    ("dinner", "body_sit", "face_chew_b", "prop_bowl"), ("wash 2", "body_wash", "face_groom"),
+    ("dinner", "body_sit", "face_chew_b", "prop_bowl"),
     ("sun 2", "body_sleep_b", "face_sleep_smile", "prop_sun"),
     ("focus 2", "side_desk_b", "side_body_b", "side_phones"),
     ("alert", "body_sit", "face_shocked", "prop_bang"), ("puffed 2", "body_puff", "face_shocked"),

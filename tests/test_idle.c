@@ -7,7 +7,7 @@
 
 #define FIRST_DAY INT64_C(1794499200) /* 2026-11-13 00:00 UTC+8 */
 #define EVENING (18*3600+40*60)
-#define WASH (22*3600+50*60)
+#define BEDTIME (23*3600+30*60)
 
 static void same_state(dash_idle_state_t a, dash_idle_state_t b)
 {
@@ -42,7 +42,7 @@ int main(int argc, char **argv)
             prev = a;
         }
         prev = dash_idle_at(midnight+EVENING-1);
-        for (int s = EVENING; s < WASH; ++s) {
+        for (int s = EVENING; s < BEDTIME; ++s) {
             int64_t t = midnight+s;
             dash_idle_state_t a = dash_idle_at(t);
             same_state(a, dash_idle_at(t));
@@ -60,8 +60,6 @@ int main(int argc, char **argv)
                 assert(a.kind == a.base);
                 assert(a.duration_s == a.base_duration_s);
                 ++quiet;
-            } else if (a.kind == DASH_IDLE_GROOM) {
-                assert(a.duration_s >= 6 && a.duration_s <= 10);
             } else if (a.kind == DASH_IDLE_YARN) {
                 assert(a.duration_s >= 8 && a.duration_s <= 12);
                 assert(a.started_at+a.duration_s <= midnight+21*3600+30*60);
@@ -87,11 +85,12 @@ int main(int argc, char **argv)
             prev = a;
         }
         assert(dash_schedule_at(midnight+EVENING-1, NULL, NULL) == DASH_ACT_DINNER);
-        assert(dash_schedule_at(midnight+WASH, NULL, NULL) == DASH_ACT_WASH);
-        assert(dash_schedule_is_night(midnight+23*3600+30*60));
+        assert(dash_schedule_at(midnight+BEDTIME-1, NULL, NULL) == DASH_ACT_FREE); /* no wash-up slot */
+        assert(dash_schedule_at(midnight+BEDTIME, NULL, NULL) == DASH_ACT_SLEEP);
+        assert(dash_schedule_is_night(midnight+BEDTIME));
         /* Jump forwards/backwards like a clock correction or CAT time. */
         dash_idle_state_t before = dash_idle_at(midnight+EVENING+1234);
-        (void)dash_idle_at(midnight+WASH+2000);
+        (void)dash_idle_at(midnight+BEDTIME+2000);
         (void)dash_idle_at(midnight-2000);
         same_state(before, dash_idle_at(midnight+EVENING+1234));
     }

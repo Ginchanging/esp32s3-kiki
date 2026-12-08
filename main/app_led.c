@@ -7,6 +7,7 @@
 #include <time.h>
 
 #include "app.h"
+#include "campus_net.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/rmt_tx.h"
@@ -149,14 +150,14 @@ static void led_write(uint8_t r, uint8_t g, uint8_t b)
 
 void led_task(void *arg)
 {
-    vTaskDelay(pdMS_TO_TICKS(3000)); /* campus_nvs is mounted by then */
+    /* The LED GPIO setting lives in campus_nvs: wait for it, at most 3 s as before. */
+    for (int i = 0; i < 30 && !campus_net_storage_ready(); ++i) vTaskDelay(pdMS_TO_TICKS(100));
     rgb_init();
     uint32_t gpio = LED_DEFAULT_GPIO;
     app_nvs_get_u32("dash", "led_gpio", &gpio);
     led_init((int)gpio);
     printf("dash: led gpio=%u\n", (unsigned)gpio);
 
-    static dash_state_t local;
     uint32_t last_rgb = 0xFFFFFFFF;
     uint32_t mirrored_rgb = 0xFFFFFFFF; /* last colour sent to the mirror window */
     for (;;) {
@@ -169,14 +170,15 @@ void led_task(void *arg)
             printf("dash: led gpio=%u\n", (unsigned)gpio);
         }
         int64_t now_ms = esp_timer_get_time() / 1000;
-        dash_led_timers_t timers;
-        dash_state_t *st = app_lock();
-        local = *st;
-        timers = *app_led_timers_locked();
+        /* Decide the pattern under the mutex, from the few fields it reads, instead
+         * of copying the whole 10 KiB state into internal RAM 20 times a second. */
+        const dash_state_t *st = app_lock();
+        const dash_led_timers_t timers = *app_led_timers_locked();
+        const dash_led_pattern_t p = dash_led_pattern(st, &timers, time(NULL), now_ms);
+        const uint8_t pomo_percent = st->pomo_percent;
         app_unlock(false);
-        dash_led_pattern_t p = dash_led_pattern(&local, &timers, time(NULL), now_ms);
         uint8_t r, g, b;
-        dash_led_color_ex(p, &timers, now_ms, local.pomo_percent, &r, &g, &b);
+        dash_led_color_ex(p, &timers, now_ms, pomo_percent, &r, &g, &b);
         uint32_t rgb = (uint32_t)r << 16 | (uint32_t)g << 8 | b;
         if (rgb != last_rgb) {
             led_write(r, g, b);
