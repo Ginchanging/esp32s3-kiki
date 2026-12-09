@@ -138,7 +138,8 @@ void app_player_request(dash_player_action_t action, int track)
     default:
         break;
     }
-    dash_player_now_playing(p, &st->mac_music, &st->music);
+    p->changed_at = time(NULL);
+    dash_player_now_playing(p, &st->mac_music, time(NULL), &st->music);
     app_unlock(true);
     atomic_store(&urgent, true);
     app_ext_wake();
@@ -214,7 +215,7 @@ static void fetch_library(const char *token, char *scratch, int capacity)
         atomic_store(&want, WANT_STOP);
     }
     if (!ok) st->player.lib_failed = true;
-    dash_player_now_playing(&st->player, &st->mac_music, &st->music);
+    dash_player_now_playing(&st->player, &st->mac_music, time(NULL), &st->music);
     unsigned count = st->player.count;
     app_unlock(true);
     next_library_ms = now_ms() + (ok ? LIBRARY_PERIOD_MS : LIBRARY_RETRY_MS);
@@ -343,7 +344,7 @@ static void finish_load(uint32_t seq, const char *id, const char *error)
                 st->player.load_failed = true;
                 atomic_store(&want, WANT_STOP);
             }
-            dash_player_now_playing(&st->player, &st->mac_music, &st->music);
+            dash_player_now_playing(&st->player, &st->mac_music, time(NULL), &st->music);
         }
     }
     app_unlock(error != NULL);
@@ -459,7 +460,8 @@ static void note_reply(bool linked, bool sensor_ok, uint32_t command, const kiki
     const bool ext_ota = app_ext_ota_active();
     dash_state_t *st = app_lock();
     dash_player_t *p = &st->player;
-    const uint8_t old_link = p->link;
+    const uint8_t old_link = p->link, old_state = p->state;
+    const int8_t old_current = p->current;
     if (!reply) {
         stats.misses = linked && sensor_ok ? stats.misses + 1 : 0;
         if (!linked || !sensor_ok) p->link = DASH_PLAYER_NO_SPEAKER;
@@ -481,6 +483,7 @@ static void note_reply(bool linked, bool sensor_ok, uint32_t command, const kiki
         const uint32_t size = ntohl(reply->size), got = ntohl(reply->loaded);
         p->loaded_pct = (uint8_t)(size ? (uint64_t)(got < size ? got : size) * 100 / size : 0);
         p->updated_at = time(NULL);
+        if (p->state != old_state || p->current != old_current) p->changed_at = p->updated_at;
         const bool active = active_state(state);
         if (p->requested >= 0 && load.acked && !strcmp(p->speaker_id, load.id) &&
             (active || state == KIKI_EXT_MUSIC_ENDED)) p->requested = -1;
@@ -508,7 +511,7 @@ static void note_reply(bool linked, bool sensor_ok, uint32_t command, const kiki
             else start_load_locked(p, dash_player_step(p, p->current, 1));
         }
     }
-    dash_player_now_playing(p, &st->mac_music, &st->music);
+    dash_player_now_playing(p, &st->mac_music, time(NULL), &st->music);
     app_unlock(reply != NULL || old_link != p->link);
 }
 

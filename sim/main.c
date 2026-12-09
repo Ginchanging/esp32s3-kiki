@@ -814,7 +814,7 @@ static void apply_music(const char *text, int64_t now)
     if (text && !dash_music_parse(text, strlen(text), now, &state.mac_music, &ts)) {
         fprintf(stderr, "--music: not a Now Playing payload\n");
     }
-    dash_player_now_playing(&state.player, &state.mac_music, &state.music);
+    dash_player_now_playing(&state.player, &state.mac_music, now, &state.music);
 }
 
 /* ------------------------------------------------------------ Kiki's records (pretend speaker) */
@@ -830,7 +830,7 @@ static const struct { const char *title, *artist; int seconds; } demo_records[] 
 static void sim_player_publish(int64_t now)
 {
     state.player.updated_at = now;
-    dash_player_now_playing(&state.player, &state.mac_music, &state.music);
+    dash_player_now_playing(&state.player, &state.mac_music, now, &state.music);
 }
 
 /* The library JSON the hub would send, through the board's parser. */
@@ -859,6 +859,7 @@ static void sim_player_hold(int index, dash_play_state_t s, uint32_t pos_ms)
     p->pos_ms = pos_ms;
     p->dur_ms = p->tracks[index].duration_s * 1000u;
     p->loaded_pct = s == DASH_PLAY_LOADING ? 37 : 100;
+    p->changed_at = sim_now();
 }
 
 static void sim_player_refresh(void *arg)
@@ -899,6 +900,7 @@ static void sim_player_cb(dash_player_action_t action, int track)
     default:
         return;
     }
+    p->changed_at = sim_now();
     sim_player_publish(sim_now());
     lv_async_call(sim_player_refresh, NULL);
 }

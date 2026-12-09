@@ -19,10 +19,12 @@ static const char *LIBRARY =
     "{\"id\":\"" ID(07) "\",\"h\":\"" SHA(07) "\",\"t\":\"Night Ferry\",\"d\":251,\"n\":3000000}"
     "]}";
 
+static int64_t now = 1000;
+
 static dash_music_t view(const dash_player_t *p, const dash_music_t *mac)
 {
     dash_music_t out;
-    dash_player_now_playing(p, mac, &out);
+    dash_player_now_playing(p, mac, now, &out);
     return out;
 }
 
@@ -74,10 +76,37 @@ int main(void)
     uint16_t at;
     assert(dash_music_active(&m, 2005, &at) && at == 63);
 
-    /* Paused: still Now Playing, not playing. */
+    /* Paused while the Mac plays: the Mac's song. */
     p.state = DASH_PLAY_PAUSED;
+    p.changed_at = 2000;
+    now = 1100;
+    assert(dash_player_engaged(&p) && !dash_player_in_front(&p, &mac, now) && view(&p, &mac).src == DASH_MUSIC_SRC_MAC);
+
+    /* Both paused: the later one. The record paused after the Mac's last push stays in front. */
+    mac.playing = false;
+    now = 2100;
     m = view(&p, &mac);
     assert(m.src == DASH_MUSIC_SRC_KIKI && !m.playing && dash_music_showable(&m, 2100));
+    /* A Mac push after the pause (the board rebooted beside a paused speaker, say) wins. */
+    mac.updated_at = 2050;
+    assert(!dash_player_in_front(&p, &mac, now) && view(&p, &mac).src == DASH_MUSIC_SRC_MAC);
+    /* ...unless it is too old to show. */
+    now = 2050 + DASH_MUSIC_PAUSED_S;
+    assert(dash_player_in_front(&p, &mac, now) && view(&p, &mac).src == DASH_MUSIC_SRC_KIKI);
+    /* A Mac song that stopped heartbeating no longer hides it either. */
+    mac.playing = true;
+    mac.updated_at = 2050;
+    now = 2050 + 200 + DASH_MUSIC_STALE_S;
+    assert(dash_player_in_front(&p, &mac, now));
+    /* Nothing from the Mac at all: the paused record. */
+    dash_music_t none = {0};
+    assert(dash_player_in_front(&p, &none, now));
+    /* Played again: the speaker wins over a playing Mac. */
+    p.state = DASH_PLAY_PLAYING;
+    mac.updated_at = now;
+    assert(dash_player_in_front(&p, &mac, now) && view(&p, &mac).src == DASH_MUSIC_SRC_KIKI);
+    mac.updated_at = 1000;
+    now = 1000;
 
     /* Ended, stopped or out of reach: back to the Mac. */
     p.state = DASH_PLAY_ENDED;
