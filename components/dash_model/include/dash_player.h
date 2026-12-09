@@ -73,6 +73,7 @@ typedef struct {
     uint32_t pos_ms, dur_ms;
     uint8_t loaded_pct;    /* of the song in the extension's memory */
     int64_t updated_at;    /* UTC s of the last status, 0 = never */
+    int64_t changed_at;    /* UTC s of the last request, or of a new state or song from the speaker */
 } dash_player_t;
 
 void dash_player_init(dash_player_t *p);
@@ -88,7 +89,11 @@ int dash_player_step(const dash_player_t *p, int from, int delta);
 int dash_player_shown(const dash_player_t *p);
 /* The state the UI shows for it (LOADING while a newer song is on its way). */
 dash_play_state_t dash_player_shown_state(const dash_player_t *p);
-/* The speaker has a song in hand: loading, playing or paused. Then it is Now Playing. */
+/* The speaker has a song in hand: loading, playing or paused. */
 bool dash_player_engaged(const dash_player_t *p);
-/* Now Playing: the speaker's song while it is engaged, else the Mac's push (mac). */
-void dash_player_now_playing(const dash_player_t *p, const dash_music_t *mac, dash_music_t *out);
+/* Whether the speaker's song is Now Playing rather than the Mac's push (mac): always while it
+ * plays or loads. A paused one gives way while the Mac plays, and to any Mac push newer than
+ * the record's last change; otherwise it stays (a paused record must not hide the Mac for good). */
+bool dash_player_in_front(const dash_player_t *p, const dash_music_t *mac, int64_t now);
+/* Now Playing at now: the speaker's song while it is in front, else the Mac's push. */
+void dash_player_now_playing(const dash_player_t *p, const dash_music_t *mac, int64_t now, dash_music_t *out);

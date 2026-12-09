@@ -236,7 +236,7 @@ bool app_music_arrived(const char *payload, size_t len, int64_t now, bool replay
     if (replayed && m.playing && !dash_music_replay_ok(sent_ts, now)) return false;
     dash_state_t *st = app_lock();
     st->mac_music = m;
-    dash_player_now_playing(&st->player, &st->mac_music, &st->music); /* the speaker's record wins */
+    dash_player_now_playing(&st->player, &st->mac_music, now, &st->music); /* a newer push beats a paused record */
     app_unlock(true);
     return true;
 }

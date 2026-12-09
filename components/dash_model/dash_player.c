@@ -129,9 +129,17 @@ bool dash_player_engaged(const dash_player_t *p)
     return p->state == DASH_PLAY_LOADING || p->state == DASH_PLAY_PLAYING || p->state == DASH_PLAY_PAUSED;
 }
 
-void dash_player_now_playing(const dash_player_t *p, const dash_music_t *mac, dash_music_t *out)
+bool dash_player_in_front(const dash_player_t *p, const dash_music_t *mac, int64_t now)
 {
-    if (!dash_player_engaged(p)) {
+    if (!dash_player_engaged(p)) return false;
+    if (dash_player_shown_state(p) != DASH_PLAY_PAUSED) return true; /* playing or loading */
+    if (dash_music_active(mac, now, NULL)) return false;               /* the Mac plays */
+    return !(dash_music_showable(mac, now) && mac->updated_at > p->changed_at); /* both paused: the latest */
+}
+
+void dash_player_now_playing(const dash_player_t *p, const dash_music_t *mac, int64_t now, dash_music_t *out)
+{
+    if (!dash_player_in_front(p, mac, now)) {
         if (out != mac) *out = *mac;
         return;
     }
