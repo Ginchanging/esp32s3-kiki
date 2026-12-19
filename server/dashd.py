@@ -452,30 +452,14 @@ class Hub:
         log("event", kind, subject)
 
     # --- GitHub ---
-    def poll_github(self):
-        url = f"https://api.github.com/repos/{self.repo}/actions/runs?per_page={GITHUB_RUNS}&exclude_pull_requests=true"
-        req = urllib.request.Request(url, headers=GITHUB_HEADERS)
-        if self.etag:
-            req.add_header("If-None-Match", self.etag)
-        if self.github_token:
-            req.add_header("Authorization", f"Bearer {self.github_token}")
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                self.etag = resp.headers.get("ETag")
-                data = json.load(resp)
-        except urllib.error.HTTPError as e:
-            if e.code == 304:
-                with self.lock:
-                    self.github["fetched_at"] = int(time.time())
-                return
-            log("github http", e.code, e.headers.get("x-ratelimit-remaining"))
-            return
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            log("github error", e)
-            return
-        now = int(time.time())
+    @staticmethod
+    def _github_runs(data, now):
+        if not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
+            raise ValueError("missing workflow runs")
         runs = []
-        for r in data.get("workflow_runs", [])[:GITHUB_RUNS]:
+        for r in data["workflow_runs"][:GITHUB_RUNS]:
+            if not isinstance(r, dict) or not isinstance(r.get("id"), int):
+                raise ValueError("invalid workflow run")
             started = parse_time(r.get("run_started_at") or r.get("created_at"))
             updated = parse_time(r.get("updated_at"))
             end = updated if r.get("status") == "completed" else now
@@ -490,6 +474,31 @@ class Hub:
                 "duration_s": max(0, end - started) if started else 0,
                 "updated_at": updated,
             })
+        return runs
+
+    def poll_github(self):
+        url = f"https://api.github.com/repos/{self.repo}/actions/runs?per_page={GITHUB_RUNS}&exclude_pull_requests=true"
+        req = urllib.request.Request(url, headers=GITHUB_HEADERS)
+        if self.etag:
+            req.add_header("If-None-Match", self.etag)
+        if self.github_token:
+            req.add_header("Authorization", f"Bearer {self.github_token}")
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                etag = resp.headers.get("ETag")
+                data = json.load(resp)
+            now = int(time.time())
+            runs = self._github_runs(data, now)
+        except urllib.error.HTTPError as e:
+            if e.code == 304 and self.etag:
+                with self.lock:
+                    self.github["fetched_at"] = int(time.time())
+                return
+            log("github http", e.code, e.headers.get("x-ratelimit-remaining"))
+            return
+        except (OSError, http.client.HTTPException, ValueError, TypeError, OverflowError) as e:
+            log("github error", e)
+            return
         with self.lock:
             for r in runs:
                 key = (r["status"], r["conclusion"])
@@ -507,7 +516,9 @@ class Hub:
             if len(self.run_seen) > 200:
                 keep = {r["id"] for r in runs}
                 self.run_seen = {k: v for k, v in self.run_seen.items() if k in keep}
+            # A 304 is meaningful only for a snapshot we actually accepted.
             self.github = {"repo": self.repo, "fetched_at": now, "runs": runs}
+            self.etag = etag
 
     def action_jobs(self, run_id, attempt, jobs_page):
         key = run_id, attempt, jobs_page
@@ -837,7 +848,7 @@ class CalendarHub:
                     if len(events) > CALENDAR_MAX_EVENTS:
                         raise ValueError("calendar capacity exceeded")
             events.sort(key=lambda e: (not e["all_day"], e["start"], e["end"], e["calendar"], e["title"]))
-        except (HAError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (HAError, OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError):
             with self.lock:
                 self.ok = False
                 self.error = True
@@ -1889,7 +1900,7 @@ def run_hub(args):
                         with hub.lock:
                             hub.contrib, hub.commits = c
                     next_contrib = time.time() + 1800
-                except (urllib.error.URLError, OSError, ValueError) as e:
+                except (OSError, http.client.HTTPException, ValueError) as e:
                     log("contrib error", e)
                     next_contrib = time.time() + 300
             time.sleep(period)

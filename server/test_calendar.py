@@ -46,6 +46,18 @@ class CalendarTest(unittest.TestCase):
         self.assertTrue(self.cal.poll())
         return self.cal.snapshot()
 
+    def test_partial_http_reply_keeps_cache_and_allows_next_poll(self):
+        self.ha.data["calendar.study"] = [event("2026-11-13", "2026-11-14")]
+        cached = self.poll()
+        with patch.object(self.ha, "call", side_effect=http.client.IncompleteRead(b"[", 10)):
+            self.assertFalse(self.cal.poll())
+        failed = self.cal.snapshot()
+        self.assertTrue(failed["error"])
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["events"], cached["events"])
+        self.assertEqual(failed["fetched_at"], cached["fetched_at"])
+        self.assertFalse(self.poll()["error"])
+
     def test_empty_is_successful_and_source_is_exact_entry(self):
         s = self.poll()
         self.assertTrue(s["configured"] and s["ok"])
