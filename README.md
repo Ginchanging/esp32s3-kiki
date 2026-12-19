@@ -76,7 +76,7 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 - 周报还会写出最努力的一天；接入体脂秤时，还会写这一周的体重变化（体脂秤目前没接入，见“米家”一节）。
 - 数字为 0 的项不写。结尾一句由 Kiki 按当天数据挑。
 - 数据来源：
-  - 番茄钟记录存在板子上（最近 7 天）。
+  - 板子保存最近 7 天的番茄钟记录。开机后等校时成功再判断是否跨天。校时前新完成的番茄暂存在内存，校时后计入当天。如果在校时前再次断电，这部分新增记录会丢失。
   - 其余计数来自 hub。hub 把每天的计数存在 `/var/lib/esp-dash/ledger.json`，重启或重新部署都不会清零。
 - 测试：`./esp.sh cat diary`（日记）、`./esp.sh cat diary week`（周报），或在模拟器里按 `y` / `Y`。手动触发不影响当晚 23:00 那一条。
 
@@ -248,7 +248,7 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 3. 播放器：Apple Music 和 Spotify 直接支持。网易云、QQ 音乐、浏览器等要先 `brew install media-control`，脚本会自动改用它读取系统「正在播放」。
 4. iPhone：快捷指令没有「切歌时」自动化，只能手动运行。做法和上面的 iPhone 通知一样，`topic` 改成 `kikimusic`，`msg` 填「歌名 - 歌手」纯文本（或 `stop` 停止）。iPhone 推送不带封面。
 
-板子重新连上巴法云时，巴法云会重发最后一条消息；只有 10 分钟内的 Mac 推送会被采用，旧歌不会在重启后回来。
+板子重新连上巴法云时，巴法云会重发最后一条消息。无论歌曲正在播放还是已暂停，只有 10 分钟内的 Mac 歌曲推送会被采用。清空播放信息的指令仍然生效。
 
 **封面**（只需设置一次）
 
@@ -747,6 +747,8 @@ build-sim/dash_sfx_preview build-sim/kiki-sfx-preview.wav
 **固件更新与恢复**：16 MiB Flash 使用 `dual6-v1` 布局，两块各 6 MiB 的应用槽；配置分区的位置和大小不变。首次运行 `./esp.sh flash` 会先校验并保存当前完整 Flash 快照，再迁移到新布局。以后优先使用 `./esp.sh ota`：电脑通过已有 SSH 别名 `esp-hub` 发布，板子每 30 秒主动检查，沿用 Hub 固定证书和设备令牌下载。屏幕显示进度和 Kiki 的反应，校验成功后显示 3、2、1 再重启。新版通过存储、UI 心跳和 Hub 获取检查后确认；120 秒内未通过则回退，失败任务不会反复自动安装。相同版本不会重复重启。
 
 USB 仍使用 `./esp.sh flash`，它会选择非活动槽并保留配置；无法确定启动槽时可用 `./esp.sh flash --recover` 恢复到 `ota_0`，保留配置和另一槽。迁移前的老固件不能直接写到 0x10000 当作回滚；它不支持新布局和 OTA 确认机制。不要用 `.flash-backup/` 整片写回做日常恢复，否则会覆盖保存的配置。
+
+如果主板还没向 Hub 上报 OTA 成功就通过 USB 换了另一版固件，旧任务可能显示 `failed` 和 `image_replaced`。这表示旧任务无法再确认，主板会继续检查新任务。
 
 `./esp.sh ota` 默认等待 10 分钟；超时仅表示结果待确认，继续用 `ota status` 查询。OTA 只更新应用，启动程序或分区表变更仍需 USB。中英文更新画面可用 `python3 scripts/ota_shots.py` 生成；模拟器支持 `--ota downloading|verifying|countdown:3|validating|success|failed|rollback`。
 
