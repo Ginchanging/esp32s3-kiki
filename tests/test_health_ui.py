@@ -23,10 +23,10 @@ with tempfile.TemporaryDirectory(prefix="kiki-health-ui-") as tmp:
     assert english != move
     _, legacy = run("legacy", "--page", "8")
     assert legacy == move
-    out, _ = run("wrap", "--page", "6", "--swipe", "200,225,40,225")
-    assert "page 6 -> 0" in out, out
+    out, _ = run("wrap", "--page", "7", "--swipe", "200,225,40,225")
+    assert "page 7 -> 0" in out, out
     out, _ = run("back", "--swipe", "40,225,200,225")
-    assert "page 0 -> 6" in out, out
+    assert "page 0 -> 7" in out, out
     out, _ = run("home", "--tool", "health", "--swipe", "tap:120,40,2")
     assert "page 3 -> 0  tool health -> none" in out, out
     # The back button's hit area reaches into the top bar and over the title start,

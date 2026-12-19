@@ -4,6 +4,7 @@ set(DASH_UI_SRCS
     dash_flight_ui.c
     dash_calendar_ui.c
     dash_health_ui.c
+    dash_proxy_ui.c
     dash_tools_ui.c
     dash_sit_notice.c
     dash_spectrum_ui.c

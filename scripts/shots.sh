@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Render simulator screenshots into shots/ plus contact sheets (shots/sheet_*.png):
-#   sheet_pages_zh / _en   the 7 outer pages
+#   sheet_pages_zh / _en   the 8 outer pages
 #   sheet_tools           the tools in both languages
 #   sheet_fun             status signs, Now Playing (covers, full screen) and the knob arcade
 #   sheet_cc              the control center (swipe down on the room): levels, mute, Now Playing, Focus
@@ -27,9 +27,10 @@ shot() { # name, args...
 }
 
 for lang in zh en; do
-  for page in 0 1 2 3 4 5 6; do
+  for page in 0 1 2 3 4 5 6 7; do
     fixture="$FX/1_ok.json"
     if [ "$page" = 6 ]; then fixture="$FX/10_flights_multi.json"; fi
+    if [ "$page" = 7 ]; then fixture="$FX/24_proxy_ok.json"; fi
     shot "page_${lang}_$page" --fixture "$fixture" --page "$page" --lang "$lang"
   done
   shot "tool_pomodoro_$lang" --fixture "$FX/1_ok.json" --tool pomodoro --lang "$lang"
@@ -43,6 +44,15 @@ for lang in zh en; do
   shot "tool_wifi_$lang" --fixture "$FX/1_ok.json" --tool wifi --lang "$lang"
   shot "tool_spectrum_$lang" --fixture "$FX/1_ok.json" --tool wifi --spectrum --lang "$lang"
 done
+for lang in zh en; do
+  for tab in 1 2; do
+    shot "proxy_tab${tab}_$lang" --fixture "$FX/24_proxy_ok.json" --page 7 --proxy-tab "$tab" --lang "$lang"
+  done
+done
+shot proxy_degraded --fixture "$FX/25_proxy_degraded.json" --page 7
+shot proxy_fault --fixture "$FX/26_proxy_fault.json" --page 7
+shot proxy_event --fixture "$FX/26_proxy_fault.json" --page 7 --proxy-event
+shot proxy_mail --fixture "$FX/26_proxy_fault.json" --page 4 --proxy-event --ms 6300
 shot "tool_spectrum_cursor" --fixture "$FX/1_ok.json" --tool wifi --spectrum --knob 'turn:1;turn:-1'
 for sign in dnd onair brb sleep; do
   shot "fun_sign_$sign" --fixture "$FX/1_ok.json" --sign "$sign"
@@ -114,6 +124,9 @@ shot "det_gh_failed" --fixture "$FX/2_gh_failed.json" --page 1
 shot "det_gh_jobs" --fixture "$FX/2_gh_failed.json" --page 1 --swipe 'tap:200,99,1'
 shot "det_gh_steps" --fixture "$FX/2_gh_failed.json" --page 1 --swipe 'tap:200,99,1;tap:182,148,1'
 shot "det_srv_down" --fixture "$FX/4_server_down.json" --page 2
+for lang in zh en; do
+  shot "det_srv_aws_$lang" --fixture "$FX/27_servers_aws.json" --page 2 --lang "$lang" --swipe '120,262,120,103'
+done
 shot "det_mail" --fixture "$FX/8_muse_sensor.json" --page 4
 shot "det_iphone_popup" --fixture "$FX/1_ok.json" --iphone "A note from my phone"
 shot "det_iphone_mail" --fixture "$FX/8_muse_sensor.json" --page 4 --iphone "A note from my phone" --ms 6300
@@ -186,6 +199,7 @@ sheet("fun", "fun_", 5)
 sheet("cc", "cc_", 5)
 sheet("clock", "clock_", 7)
 sheet("flights", "flight_", 4)
+sheet("proxy", "proxy_", 4)
 sheet("calendar", "calendar_", 3)
 sheet("holidays", "holiday_", 4)
 PY

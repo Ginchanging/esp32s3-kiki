@@ -5,6 +5,7 @@
 #include "dash_clock_ui.h"
 #include "dash_i18n.h"
 #include "dash_flight_ui.h"
+#include "dash_proxy_ui.h"
 #include "knob_button.h"
 #include <assert.h>
 #include <limits.h>
@@ -398,8 +399,8 @@ int main(void)
     update();
 
     /* All pages remain reachable by holding, with wrap in either direction. */
-    dash_ui_knob(DASH_KNOB_HOLD_TURN, -1); assert(dash_ui_get_page() == DASH_PAGE_FLIGHTS);
-    dash_ui_knob(DASH_KNOB_HOLD_TURN, 8); assert(dash_ui_get_page() == DASH_PAGE_ROOM);
+    dash_ui_knob(DASH_KNOB_HOLD_TURN, -1); assert(dash_ui_get_page() == DASH_PAGE_PROXY);
+    dash_ui_knob(DASH_KNOB_HOLD_TURN, DASH_UI_PAGES+1); assert(dash_ui_get_page() == DASH_PAGE_ROOM);
     dash_ui_set_page(DASH_PAGE_TOOLS, false);
     dash_ui_knob(DASH_KNOB_TURN, -1);
     click(); assert(dash_ui_get_tool() == DASH_TOOL_WIFI);
@@ -625,6 +626,12 @@ int main(void)
         dash_ui_knob_at(DASH_KNOB_CLICK, 0, ticks - (2 - i) * 250);
     assert(dash_ui_get_page() == DASH_PAGE_ROOM); /* A backlogged queue still uses release times. */
 
+    dash_ui_set_page(DASH_PAGE_PROXY, false);
+    dash_ui_proxy_set_tab(0);
+    dash_ui_knob(DASH_KNOB_TURN, 1); assert(dash_proxy_ui_get_tab() == 1);
+    dash_ui_knob(DASH_KNOB_TURN, -2); assert(dash_proxy_ui_get_tab() == 2);
+    click();
+    assert(dash_proxy_ui_get_tab() == 2 && dash_ui_get_page() == DASH_PAGE_PROXY);
     test_immediate_clicks(); /* before test_speaker, which ends in a sleep window */
     test_speaker(d);
     puts("knob button, context, timing, pomo accounting, lamp, scroll, selection and priority passed");

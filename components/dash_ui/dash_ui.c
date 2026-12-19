@@ -9,6 +9,7 @@
 #include "dash_flight_ui.h"
 #include "dash_calendar_ui.h"
 #include "dash_health_ui.h"
+#include "dash_proxy_ui.h"
 #include "dash_tools_ui.h"
 #include "dash_spectrum_ui.h"
 #include "dash_arcade_ui.h"
@@ -51,7 +52,7 @@ typedef struct {
 } run_row_t;
 
 typedef struct {
-    lv_obj_t *card, *dot, *name, *right, *spark_box, *spark, *val[3], *svc_box, *svc[DASH_MAX_SERVICES], *note;
+    lv_obj_t *row, *card, *dot, *name, *right, *spark_box, *spark, *val[3], *svc_box, *svc[DASH_MAX_SERVICES], *note;
     lv_point_precise_t pts[DASH_CPU_HIST];
     int npts;
     uint8_t last_hist[DASH_CPU_HIST];
@@ -103,6 +104,7 @@ static struct {
     run_row_t runs[DASH_MAX_RUNS];
     int64_t gh_selected;
     /* servers */
+    lv_obj_t *srv_list;
     srv_card_t srv[DASH_MAX_SERVERS];
     /* pomodoro */
     lv_obj_t *pomo_arc, *pomo_phase_lbl, *pomo_btn_lbl[2], *pomo_stats, *pomo_duration;
@@ -320,6 +322,8 @@ static const char *src_name(uint8_t src)
         return "Kiki";
     case DASH_SRC_EXT:
         return dash_tr(S_SRC_EXT);
+    case DASH_SRC_PROXY:
+        return dash_tr(S_SRC_PROXY);
     default:
         return "Agent";
     }
@@ -356,6 +360,10 @@ static const char *msg_icon(const dash_muse_msg_t *m)
     if (m->src == DASH_SRC_EXT) {
         return LV_SYMBOL_WIFI;
     }
+    if (m->src == DASH_SRC_PROXY) {
+        return m->kind == DASH_MSG_ERROR ? LV_SYMBOL_WARNING :
+               m->kind == DASH_MSG_DONE ? LV_SYMBOL_OK : LV_SYMBOL_SHUFFLE;
+    }
     switch (m->kind) {
     case DASH_MSG_DONE:
         return LV_SYMBOL_OK;
@@ -376,6 +384,10 @@ static void agent_title(const dash_muse_msg_t *m, char *buf, size_t n)
     }
     if (m->src == DASH_SRC_EXT) {
         snprintf(buf, n, "%s", dash_tr(S_HOTSPOT_POPUP));
+        return;
+    }
+    if (m->src == DASH_SRC_PROXY) {
+        snprintf(buf, n, "%s", dash_tr(m->kind == DASH_MSG_DONE ? S_PROXY_POPUP_OK : S_PROXY_POPUP_ERR));
         return;
     }
     if (m->src == DASH_SRC_KIKI) {
@@ -874,7 +886,7 @@ static void page_gesture(lv_event_t *e)
         return;
     }
     if ((ui.page == DASH_PAGE_ROOM && dir == LV_DIR_RIGHT) ||
-        (ui.page == DASH_PAGE_FLIGHTS && dir == LV_DIR_LEFT)) {
+        (ui.page == DASH_PAGE_PROXY && dir == LV_DIR_LEFT)) {
         dash_ui_step_page(dir == LV_DIR_RIGHT ? -1 : 1);
         lv_indev_wait_release(indev); /* no tap on Kiki or a button at the end of the swipe */
     }
@@ -1312,9 +1324,16 @@ static void build_github(lv_obj_t *t)
 static void build_servers(lv_obj_t *t)
 {
     lv_label_set_text(label(t, F.title, T_TEXT, PAD, 2), dash_tr(S_SRV_TITLE));
+    ui.srv_list = box(t, 0, 32, DASH_UI_W, TILE_H - 32, T_BG);
+    lv_obj_set_scroll_dir(ui.srv_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(ui.srv_list, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_width(ui.srv_list, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(ui.srv_list, hex(T_MUTED), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(ui.srv_list, LV_OPA_COVER, LV_PART_SCROLLBAR);
     for (int i = 0; i < DASH_MAX_SERVERS; ++i) {
         srv_card_t *c = &ui.srv[i];
-        c->card = card(t, PAD, 32 + i * 83, INNER_W, 80, T_CARD);
+        c->row = box(ui.srv_list, 0, i * 83, DASH_UI_W, 82, T_BG);
+        c->card = card(c->row, PAD, 0, INNER_W, 80, T_CARD);
         c->dot = dot(c->card, 8, 10, 8);
         c->name = label_w(c->card, &lv_font_montserrat_14, T_TEXT, 22, 5, 108, LV_LABEL_LONG_MODE_DOTS);
         c->right = label_w(c->card, F.small, T_MUTED, 130, 7, INNER_W - 138, LV_LABEL_LONG_MODE_DOTS);
@@ -1345,6 +1364,7 @@ static void build_servers(lv_obj_t *t)
         c->note = label_w(c->card, F.body, T_MUTED, 8, 30, INNER_W - 16, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_style_text_align(c->note, LV_TEXT_ALIGN_CENTER, 0);
     }
+    show(ui.srv[DASH_MAX_SERVERS - 1].row, false);
 }
 
 static void pomo_btn(lv_event_t *e)
@@ -1639,6 +1659,7 @@ static void destroy_pix(void)
     dash_music_ui_destroy();
     dash_sign_ui_destroy(); /* keeps the sign itself: rebuild() hangs it again */
     dash_health_ui_destroy();
+    dash_proxy_ui_destroy();
     dash_calendar_ui_destroy();
     dash_season_destroy();
     dash_flight_ui_destroy();
@@ -1715,7 +1736,7 @@ static void build(void)
     lv_obj_set_scrollbar_mode(ui.tv, LV_SCROLLBAR_MODE_OFF);
     for (int i = 0; i < DASH_UI_PAGES; ++i) {
         lv_dir_t dir = i == DASH_PAGE_ROOM    ? LV_DIR_RIGHT
-                       : i == DASH_PAGE_FLIGHTS ? LV_DIR_LEFT
+                       : i == DASH_PAGE_PROXY   ? LV_DIR_LEFT
                                                 : (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT);
         ui.tiles[i] = lv_tileview_add_tile(ui.tv, (uint8_t)i, 0, dir);
         lv_obj_set_scrollable(ui.tiles[i], false);
@@ -1728,6 +1749,7 @@ static void build(void)
     build_mail(ui.tiles[DASH_PAGE_MAIL]);
     build_mihome(ui.tiles[DASH_PAGE_MI]);
     dash_flight_ui_create(ui.tiles[DASH_PAGE_FLIGHTS], ui.tiles[DASH_PAGE_ROOM]);
+    dash_proxy_ui_create(ui.tiles[DASH_PAGE_PROXY]);
     lv_obj_move_to_index(ui.night_veil, -1); /* the outdoor scene follows the same night dimming */
 
     lv_obj_t *dots = lv_obj_create(scr);
@@ -2093,8 +2115,16 @@ static void update_servers(const dash_state_t *st, int64_t now)
 {
     char buf[64], tmp[32];
     dash_lang_t lang = dash_i18n_get();
+    lv_obj_t *fourth = ui.srv[DASH_MAX_SERVERS - 1].row;
+    bool have_fourth = st->have_hub && st->server_count == DASH_MAX_SERVERS;
+    if (lv_obj_is_hidden(fourth) == have_fourth) {
+        show(fourth, have_fourth);
+        lv_obj_set_scrollable(ui.srv_list, have_fourth);
+        if (!have_fourth) lv_obj_scroll_to_y(ui.srv_list, 0, LV_ANIM_OFF);
+    }
     for (int i = 0; i < DASH_MAX_SERVERS; ++i) {
         srv_card_t *c = &ui.srv[i];
+        if (lv_obj_is_hidden(c->row)) continue;
         bool known = st->have_hub && i < st->server_count;
         if (!known) {
             set_text(c->name, "--");
@@ -2724,6 +2754,7 @@ void dash_ui_update(const dash_state_t *st, int64_t now)
     update_mihome(st);
     dash_calendar_ui_update(&last_state->calendar, now, st->clock_valid);
     dash_health_ui_update(&last_state->health, now, st->clock_valid);
+    dash_proxy_ui_update(&last_state->proxy, now);
     int64_t sky_now = routine_now();
     if (ui.debug_night == 1) sky_now += (23 - ((sky_now + DASH_TZ_OFFSET_S)/3600)%24)*3600;
     if (ui.tool == DASH_TOOL_MUSIC) dash_music_ui_update(&last_state->music, &last_state->player, now);
@@ -2930,7 +2961,7 @@ void dash_ui_show_agent(const dash_muse_msg_t *m, uint32_t ms)
                    : m->kind == DASH_MSG_ERROR     ? DASH_CAT_REACT_CI_FAIL
                                                    : DASH_CAT_REACT_TOUCH);
     const char *what = m->text[0] ? m->text : title;
-    if (m->project[0] && m->src != DASH_SRC_KIKI) { /* Kiki's diary: the title already says it */
+    if (m->project[0] && m->src != DASH_SRC_KIKI && m->src != DASH_SRC_PROXY) {
         snprintf(bubble, sizeof(bubble), "%s：%s", m->project, what);
     } else {
         snprintf(bubble, sizeof(bubble), "%s", what);
@@ -3056,6 +3087,40 @@ bool dash_ui_mi_event_msg(const dash_state_t *st, const dash_event_t *e, dash_mu
         snprintf(out->text, sizeof(out->text), dash_tr(S_MI_DONE_FMT), out->project);
     }
     return true;
+}
+
+bool dash_ui_proxy_event_msg(const dash_proxy_event_t *e, dash_muse_msg_t *out)
+{
+    static const dash_str_t messages[] = {
+        [DASH_PEVK_OTHER] = S_PEVT_OTHER,
+        [DASH_PEVK_AWS_DOWN] = S_PEVT_AWS_DOWN, [DASH_PEVK_AWS_UP] = S_PEVT_AWS_UP,
+        [DASH_PEVK_XRAY_DOWN] = S_PEVT_XRAY_DOWN, [DASH_PEVK_XRAY_UP] = S_PEVT_XRAY_UP,
+        [DASH_PEVK_IP_DRIFT] = S_PEVT_IP_DRIFT, [DASH_PEVK_IP_OK] = S_PEVT_IP_OK,
+        [DASH_PEVK_LINK_DOWN] = S_PEVT_LINK_DOWN, [DASH_PEVK_LINK_UP] = S_PEVT_LINK_UP,
+        [DASH_PEVK_AI_DOWN] = S_PEVT_AI_DOWN, [DASH_PEVK_AI_UP] = S_PEVT_AI_UP,
+        [DASH_PEVK_TRANSIT_DOWN] = S_PEVT_TRANSIT_DOWN, [DASH_PEVK_TRANSIT_UP] = S_PEVT_TRANSIT_UP,
+    };
+    if (!e || !out || e->level > 2) return false;
+    memset(out, 0, sizeof(*out));
+    out->src = DASH_SRC_PROXY;
+    out->kind = e->level == 2 ? DASH_MSG_ERROR : e->level == 1 ? DASH_MSG_ATTENTION : DASH_MSG_DONE;
+    out->ts = e->at;
+    snprintf(out->project, sizeof(out->project), "AWS-OR");
+    dash_str_t key = e->kind < sizeof(messages)/sizeof(messages[0]) ? messages[e->kind] : S_PEVT_OTHER;
+    const char *arrow = strstr(e->detail, " -> ");
+    if (arrow && e->kind == DASH_PEVK_IP_DRIFT) {
+        snprintf(out->text, sizeof(out->text), "%s\n%.*s\n-> %s", dash_tr(key),
+                 (int)(arrow-e->detail), e->detail, arrow+4);
+    } else {
+        const char *detail = arrow && e->kind == DASH_PEVK_IP_OK ? arrow+4 : e->detail;
+        snprintf(out->text, sizeof(out->text), "%s%s%s", dash_tr(key), detail[0] ? "\n" : "", detail);
+    }
+    return true;
+}
+
+void dash_ui_proxy_set_tab(int tab)
+{
+    dash_proxy_ui_set_tab(tab);
 }
 
 void dash_ui_pomo_week(dash_pomo_day_t out[DASH_DAYS])
@@ -3450,6 +3515,7 @@ static void knob_click(void)
         else select_tool(DASH_TOOL_NONE);
         return;
     }
+    if (ui.page == DASH_PAGE_PROXY) return;
     if (ui.page != DASH_PAGE_MI) {
         toast(dash_tr(ui.page == DASH_PAGE_MAIL ? S_KNOB_MAIL_HINT :
                       ui.page == DASH_PAGE_FLIGHTS ? S_KNOB_FLIGHT_HINT : S_KNOB_PAGE_HINT));
@@ -3559,6 +3625,7 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
         case DASH_PAGE_MAIL: mail_turn(steps); break;
         case DASH_PAGE_MI: knob_bri_turn(steps); break;
         case DASH_PAGE_FLIGHTS: dash_flight_ui_step(steps); break;
+        case DASH_PAGE_PROXY: dash_proxy_ui_step(steps); break;
         default: dash_ui_step_page(steps); break;
         }
         break;

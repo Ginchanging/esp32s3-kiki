@@ -1,16 +1,17 @@
 # ESP32-S3 桌面状态屏 · Kiki
 
-ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。屏幕首页住着一只原创像素橘猫 **Kiki**：它按作息过日子，你的 CI、服务器和 Muse 提醒一有动静，它就会做出反应。界面支持中英文切换，外层共 7 页。
+ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。屏幕首页住着一只原创像素橘猫 **Kiki**：它按作息过日子，你的 CI、服务器和 Muse 提醒一有动静，它就会做出反应。界面支持中英文切换，外层共 8 页。
 
 | 页 | 内容 |
 |---|---|
 | Kiki 的房间 | 窗外的天空跟着真实时间变化，有像素时钟和日期；Kiki 在做什么、心情如何都一眼可见；有对话气泡，以及 CI、服务器、信箱、米家 4 个状态芯片（点击跳到对应页，米家显示在线数/总数） |
 | GitHub | 最新运行、15 周提交热力图、最近五次运行。上下滑动列表，点一条看任务，再点任务看步骤 |
-| 服务器 | 三台服务器各一条近 1 小时的 CPU 心电图，外加内存、磁盘和服务状态 |
+| 服务器 | 每台服务器显示近 1 小时的 CPU 心电图、内存、磁盘、运行时间和服务状态。接入节点监控后，上滑查看第四张 AWS-Oregon 卡片 |
 | 工具箱 | 2×4 八个工具：番茄钟、日历、久坐、健康、游乐场、状态牌、听歌和 Wifi |
 | Kiki 的信箱 | 最近 5 条消息，包括 iPhone 通知、Muse 提醒、AI 任务推送、米家提醒和 Kiki 的日记 |
 | 米家 | 台灯开关（点按钮控制）、洗衣机状态和预计几点洗好（洗完会提醒）、饮水机水温和滤芯 |
 | 头顶航班 | 北向朝上的像素雷达，显示 20 公里内的航班；卡片显示航班号/呼号、参考航线、机型、高度和水平距离 |
+| 节点监控 | 「总览／落地／前置」查看国内直连、AWS 出口与 Xray、核心前置 TCP 探活。点标签或拧旋钮切换 |
 
 工具打开后，点左上角箭头回到工具箱。番茄钟支持 15–60 分钟专注和 5 分钟休息。点房间墙上的小日历也可以直达工具箱里的日历。
 
@@ -18,7 +19,7 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 - **状态牌**：点一张牌（专注勿扰 DND、开会中 ON AIR、暂离 BRB、休息中 REST）就全屏挂出来，远处也看得清，板载灯和 KY-016 跟着变色（夜间仍熄灯，新通知照常闪几秒）。点屏幕任意处或按一下旋钮收起。BRB 会显示已离开几分钟。
 - **听歌**：Mac 正在放歌时，首页 Kiki 会戴着耳机跟着音乐摇，气泡显示歌名，点气泡进入听歌页（封面或黑胶、频谱、歌名歌手和进度）。点听歌页上半部分进入全屏播放：有封面显示大封面，没有封面显示一张会转的黑胶。设置见下方「正在听（Now Playing）」。
 
-在外层左右滑动翻页。首页向右划会跳到头顶航班，头顶航班向左划会回首页。首页往上划直达工具箱，工具箱里往下划回首页。工具内可以上下滚动列表，按住旋钮再拧可以全局翻页。
+在外层左右滑动翻页。首页向右划会跳到节点监控，节点监控向左划会回首页。首页往上划直达工具箱，工具箱里往下划回首页。工具内可以上下滚动列表，按住旋钮再拧可以全局翻页。
 
 **控制中心**：在首页往下划（从顶栏开始划也行），像 iPhone 一样拉下一块面板：
 - 左边是屏幕亮度（10–100%），右边是副板喇叭音量（0–100%，50% 就是原来的音量，100% 约是它的 4 倍响）。上下拖动竖条调节；只点一下不会跳值。
@@ -206,6 +207,7 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 | 总览图 | 内容 |
 |---|---|
 | `sheet_pages_zh` / `sheet_pages_en` | 8 个页面（中文 / 英文） |
+| `sheet_proxy` | 节点监控双语标签、告警与邮箱 |
 | `sheet_routine` | 一天的作息 |
 | `sheet_idle_zh` / `sheet_idle_en` | 自由时间的 7 种动作和对应台词 |
 | `sheet_reactions` | 各种反应 |
@@ -428,6 +430,17 @@ hub 每 15 分钟更新今天起七天的窗口；设备进入日程页、切日
 - 后端校验：`python3 -m unittest discover -s server -p 'test_*.py'`；共享 C 模型校验：`ctest --test-dir build-sim --output-on-failure`。`fixtures/9_flight.json` 至 `15_flights_disabled.json` 覆盖正常、多机、无航班、未知字段、过期、断线和未配置。
 
 坐标换算公式改编自 MIT 许可的 [wandergis/coordtransform](https://github.com/wandergis/coordtransform)，许可见 `server/flight_coord_LICENSE.txt`。
+
+**节点监控**
+
+国内 Hub 每 30 秒检查核心前置入口的 TCP 和 AWS 的 TCP/TLS 回落。AWS Agent 每 20 秒上报 Xray、连接数、实时流量与主机指标，每 5 分钟检查出口 IP 和六个 HTTPS 目标。Netflix 与 Disney+ 显示的是 AWS 出站可达性。板子每 20 秒获取节点快照，故障和恢复发到 Kiki 的信箱。月流量从 Agent 开始采集时累计，默认每月 1 日（UTC+8）重置。
+
+```sh
+python3 scripts/sync_proxy_config.py /path/to/Verge.yaml
+cd server && ./deploy.sh hub && ./deploy.sh aws
+```
+
+配置和令牌写入忽略目录 `server/secrets/`。脱敏模板 `server/proxy.example.json` 中的 `hub` 和 `agent` 对应 `proxy.json` 和 `proxy_agent.json`。AWS 部署默认使用 SSH 别名 `aws-oregon`，可通过 `AWS_SSH` 指定其他别名。用 `./esp.sh sim fixtures/24_proxy_ok.json --page 7 --proxy-tab 1` 预览落地页。
 
 ```sh
 cd server && ./deploy.sh all     # 也可以单独部署：hub / gcp / codex

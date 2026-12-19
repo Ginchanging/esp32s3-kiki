@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "generated_at": 1794544180,
+  "servers": [
+    {
+      "name": "aliyun-hub",
+      "online": true,
+      "reported_at": 1794544195,
+      "cpu_pct": 8,
+      "mem_pct": 41,
+      "disk_pct": 34,
+      "uptime_s": 1234567,
+      "services": [{"name": "esp-dash", "ok": true}, {"name": "feishu-bot", "ok": true}],
+      "cpu_hist": [7, 11, 15, 11, 26, 30, 12, 10, 8, 10, 7, 11, 9, 8]
+    },
+    {
+      "name": "gcp-isbf",
+      "online": true,
+      "reported_at": 1794544188,
+      "cpu_pct": 23,
+      "mem_pct": 42,
+      "disk_pct": 43,
+      "uptime_s": 2000000,
+      "services": [{"name": "isbf-app", "ok": true}, {"name": "caddy", "ok": true}, {"name": "docker", "ok": true}],
+      "cpu_hist": [24, 30, 22, 31, 27, 16, 22, 34, 45, 49, 29, 21, 26, 23]
+    },
+    {
+      "name": "aliyun-codex",
+      "online": true,
+      "reported_at": 1794544190,
+      "cpu_pct": 15,
+      "mem_pct": 58,
+      "disk_pct": 25,
+      "uptime_s": 346800,
+      "services": [{"name": "isbf-one", "ok": true}, {"name": "dev", "ok": true}, {"name": "codex", "ok": true}],
+      "cpu_hist": [11, 12, 13, 25, 32, 38, 22, 17, 12, 21, 23, 22, 18, 15]
+    },
+    {
+      "name": "AWS-Oregon",
+      "online": true,
+      "reported_at": 1794544192,
+      "cpu_pct": 6.2,
+      "mem_pct": 31.5,
+      "disk_pct": 24.0,
+      "uptime_s": 864200,
+      "services": [{"name": "Xray", "ok": true}],
+      "cpu_hist": [
+        7, 6, 8, 9, 7, 5, 8, 14, 21, 24, 22, 17, 9, 7, 11,
+        7, 6, 5, 8, 7, 6, 11, 17, 35, 42, 29, 17, 11, 7, 8,
+        9, 12, 17, 19, 13, 7, 5, 9, 8, 8, 5, 11, 16, 27, 20,
+        12, 7, 9, 11, 9, 12, 16, 28, 19, 10, 7, 12, 11, 8, 6
+      ]
+    }
+  ],
+  "_sim": {"now": 1794544200}
+}

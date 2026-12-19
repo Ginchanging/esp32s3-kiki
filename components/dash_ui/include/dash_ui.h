@@ -25,7 +25,7 @@ extern "C" {
 #define DASH_UI_H 320
 typedef enum {
     DASH_PAGE_ROOM, DASH_PAGE_GITHUB, DASH_PAGE_SERVERS, DASH_PAGE_TOOLS,
-    DASH_PAGE_MAIL, DASH_PAGE_MI, DASH_PAGE_FLIGHTS, DASH_UI_PAGES,
+    DASH_PAGE_MAIL, DASH_PAGE_MI, DASH_PAGE_FLIGHTS, DASH_PAGE_PROXY, DASH_UI_PAGES,
 } dash_page_t;
 
 /* Menu order: a 2x4 grid, left to right, top to bottom. */
@@ -115,6 +115,8 @@ void dash_ui_set_spectrum(const dash_spectrum_t *spectrum);
 void dash_ui_action_reply(uint32_t seq, const dash_action_page_t *page);
 /* A DASH_EVK_MI_DONE event -> a mailbox message in the current language (false for other events). */
 bool dash_ui_mi_event_msg(const dash_state_t *st, const dash_event_t *e, dash_muse_msg_t *out);
+bool dash_ui_proxy_event_msg(const dash_proxy_event_t *e, dash_muse_msg_t *out);
+void dash_ui_proxy_set_tab(int tab);
 
 /* Pomodoro totals of the last 7 days (for the weekly report); the app keeps them in NVS. */
 void dash_ui_pomo_week(dash_pomo_day_t out[DASH_DAYS]);

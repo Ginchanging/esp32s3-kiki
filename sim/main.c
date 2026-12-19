@@ -28,6 +28,7 @@
  * Headless screenshot (no window):
  *   dash_sim --shot out.bmp --fixture f.json [--page N] [--lang zh|en] [--now EPOCH]
  *            [--tool pomodoro|calendar|sit|health|arcade|sign|music|wifi]  (--page 3 opens the toolbox)
+ *            [--proxy-tab 0|1|2] [--proxy-event]  (--page 7 opens proxy chain monitoring)
  *            [--muse "text"] [--iphone "text"] [--event] [--scale 2] [--act N] [--night] [--react N]
  *            [--look name] [--ms N]   (--ms: let animations run N ms before the shot)
  *            [--sit-demo]             (labelled desk-break animation)
@@ -87,6 +88,8 @@ static const char *const sfx_names[DASH_SFX_COUNT] = {
 static const char *music_arg, *sign_arg; /* --music "title - artist", --sign dnd | custom:<text> */
 static const char *cover_arg;            /* --cover demo | file.rgb565 */
 static bool sim_spectrum;                /* --spectrum opens Wifi > Spectrum */
+static bool sim_proxy_event;
+static int sim_proxy_tab;
 static const char *player_arg;           /* --player: Kiki's records */
 
 static void sim_sfx(dash_sfx_t sfx)
@@ -380,6 +383,7 @@ static bool load_fixture(const char *path)
     }
     apply_sim_section(json, len);
     dash_flights_parse(&state.flights, json, len);
+    dash_proxy_parse(&state.proxy, json, len);
     cJSON_Delete(calendar_fixture);
     cJSON *calendar_root = cJSON_ParseWithLength(json, len);
     calendar_fixture = cJSON_Duplicate(cJSON_GetObjectItemCaseSensitive(calendar_root, "calendar"), true);
@@ -962,6 +966,7 @@ static void apply_cover(const char *arg)
 
 static void select_initial_view(int page, dash_tool_t tool)
 {
+    dash_ui_proxy_set_tab(sim_proxy_tab);
     dash_ui_set_sfx_cb(sim_sfx);
     dash_ui_set_player_cb(sim_player_cb);
     sim_player_setup();
@@ -981,6 +986,16 @@ static void select_initial_view(int page, dash_tool_t tool)
         const char *custom = !strncmp(sign_arg, "custom:", 7) ? sign_arg + 7 : NULL;
         int mode = custom ? DASH_SIGN_CUSTOM : name_index(sign_arg, sign_names, DASH_SIGN_COUNT);
         dash_ui_sign_set(mode < 0 ? DASH_SIGN_OFF : (dash_sign_mode_t)mode, custom);
+    }
+}
+
+static void proxy_demo_event(int64_t now)
+{
+    dash_muse_msg_t m;
+    if (sim_proxy_event && state.proxy.event_count && dash_ui_proxy_event_msg(&state.proxy.events[0], &m)) {
+        dash_msg_push(&state, (dash_msg_src_t)m.src, (dash_msg_kind_t)m.kind, m.project, m.text, m.ts);
+        dash_ui_update(&state, now);
+        dash_ui_show_agent(&state.muse[0], 6000);
     }
 }
 
@@ -1018,6 +1033,7 @@ static int run_shot(const char *out, const char *fixture, int page, dash_tool_t 
     }
     dash_ui_update(&state, now);
     if (sim_focus > 0) dash_ui_focus_choose((dash_focus_t)sim_focus); /* before any notice */
+    proxy_demo_event(now);
     if (sim_spectrum && spectrum_can_scan()) {
         for (int i = 0; i < SPEC_HISTORY_ROWS * DASH_SPEC_CHANNELS + 7; ++i) spectrum_step();
     }
@@ -1486,6 +1502,7 @@ static int run_interactive(const char *fixture, int page, dash_tool_t tool, dash
     lv_timer_create(spectrum_tick, SPEC_STEP_MS, NULL);
     lv_timer_create(sim_player_tick, 1000, NULL);
     if (sim_focus > 0) dash_ui_focus_choose((dash_focus_t)sim_focus);
+    proxy_demo_event(sim_now());
     if (sim_cc) dash_ui_cc_show(true);
     if (sim_clock >= 0) {
         dash_ui_clock_style_restore(sim_clock);
@@ -1540,6 +1557,15 @@ int main(int argc, char **argv)
             fixture = v, ++i;
         } else if (!strcmp(a, "--page") && v) {
             page = atoi(v), ++i;
+        } else if (!strcmp(a, "--proxy-tab") && v) {
+            if (strlen(v) != 1 || v[0] < '0' || v[0] > '2') {
+                fprintf(stderr, "--proxy-tab expects 0, 1 or 2\n");
+                return 2;
+            }
+            sim_proxy_tab = v[0]-'0';
+            ++i;
+        } else if (!strcmp(a, "--proxy-event")) {
+            sim_proxy_event = true;
         } else if (!strcmp(a, "--tool") && v) {
             int selected = name_index(v, tool_names, DASH_TOOL_COUNT);
             if (selected <= DASH_TOOL_NONE) {
@@ -1648,8 +1674,7 @@ int main(int argc, char **argv)
         }
     }
     if (sim_spectrum) tool = DASH_TOOL_WIFI;
-    /* Keep the two former tool-page screenshot numbers usable at the CLI boundary. */
-    if (tool == DASH_TOOL_NONE && page == 7) tool = DASH_TOOL_CALENDAR;
+    /* Keep the former health tool-page number usable at the CLI boundary. */
     if (tool == DASH_TOOL_NONE && page == 8) tool = DASH_TOOL_HEALTH;
     if (shot) {
         return run_shot(shot, fixture, page, tool, lang, now, muse, iphone, event, scale, act, night, react, look, run_ms, agent, swipes, mi_done,

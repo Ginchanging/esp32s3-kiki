@@ -1,0 +1,31 @@
+[Unit]
+Description=ESP32 desk dashboard proxy node agent (AWS exit -> hub)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/esp-dash/dashd.py proxy-agent
+LoadCredential=hub.pem:/etc/esp-dash/hub.pem
+LoadCredential=proxy_token:/etc/esp-dash/proxy_token
+LoadCredential=proxy_agent.json:/etc/esp-dash/proxy_agent.json
+# The AWS host's dbus-daemon needs a static account for the Xray status query.
+User=esp-dash-proxy
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+StateDirectory=esp-dash
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=64M
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

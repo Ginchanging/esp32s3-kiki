@@ -8,16 +8,21 @@
                   GET  /api/device/music/cover/<id> (device token) -> 200x200 RGB565 Now Playing cover
                   POST /api/music/cover     (music token)   <- the same 80000 bytes from now_playing.py
                   POST /api/agent/report    (agent token)   <- metrics from other servers
+                  GET  /api/device/proxy    (device token)  -> chain health and events
+                  POST /api/proxy/report    (proxy token)   <- AWS exit telemetry
                   polls GitHub Actions for one repository
                   polls Mi Home devices through the local Home Assistant (optional)
   dashd.py agent  runs on every other server; pushes local metrics to the hub
+  dashd.py proxy-agent  runs on the AWS exit; pushes proxy monitoring telemetry
   dashd.py once   print this machine's metrics as JSON (for testing)
 
 Secrets come from systemd credentials ($CREDENTIALS_DIRECTORY) or --cred-dir:
   hub:   hub.pem, hub.key, device_token, agent_tokens.json ({"name": "token"}), github_token (optional),
          ha_token + mihome.json (optional: Home Assistant long-lived token and the device list),
-         music_token (optional: lets scripts/now_playing.py upload album covers)
+         music_token (optional: lets scripts/now_playing.py upload album covers),
+         proxy.json + proxy_token (optional: proxy chain monitoring)
   agent: hub.pem, agent_token
+  proxy-agent: hub.pem, proxy_token, proxy_agent.json
 Settings come from environment variables (see server/README.md).
 """
 import argparse
@@ -46,8 +51,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # trusted sibling modu
 from ota import OTAStore, HEX64
 from health import HealthHub
 from music import MusicLibrary
+from proxy import ProxyHub, REPORT_PATH, post_pinned, run_proxy_agent
 
-HUB_CN = "esp-dash.local"  # name in the pinned self-signed certificate
 CPU_HIST = 60               # one sample per minute, last hour
 CONTRIB_DAYS = 105          # 15 weeks for the heatmap
 ONLINE_WINDOW_S = 90
@@ -427,6 +432,7 @@ class Hub:
         self.last_event_id = 0
         self.mihome = None  # MiHome when Home Assistant is configured
         self.flights = None  # FlightRadar; independent from dashboard freshness/events
+        self.proxy = None  # ProxyHub; independent from dashboard freshness/events
         self.calendar = None  # iCloud via HA; independent from dashboard freshness
         self.covers = None  # CoverStore when music_token is configured
         self.music = MusicLibrary()  # Kiki's records in the private state directory
@@ -611,6 +617,7 @@ class Hub:
         with self.lock:
             self.update_online()
             servers = []
+            # Keep the established order. ProxyHub supplies the optional fourth card.
             for name in self.order[:3]:
                 s = dict(self.servers[name])
                 s["name"] = wire_text(s.get("name"), 19)
@@ -634,6 +641,10 @@ class Hub:
                 "events": [{**e, "subject": wire_text(e.get("subject"), 79)} for e in self.events[-8:]],
                 "days": self.ledger.snapshot(self.commits),
             }
+        if self.proxy and self.proxy.enabled:
+            aws = self.proxy.server_status()
+            aws["name"] = wire_text(aws["name"], 19)
+            servers.append(aws)
         if self.mihome:
             snap["mihome"] = self.mihome.snapshot()
         snap["health"] = self.health.snapshot()
@@ -1621,7 +1632,7 @@ def make_handler(hub, device_token, agent_tokens):
             is_calendar = path.path == "/api/device/calendar"
             is_actions = path.path == "/api/device/actions"
             if not (is_calendar or is_actions) and self.path not in (
-                    "/api/device/status", "/api/device/flights", "/api/device/diagnostics"):
+                    "/api/device/status", "/api/device/flights", "/api/device/proxy", "/api/device/diagnostics"):
                 return self.send_json(404, {"error": "not found"})
             if not self.is_device():
                 return self.send_json(401, {"error": "unauthorized"})
@@ -1661,6 +1672,13 @@ def make_handler(hub, device_token, agent_tokens):
             if self.path == "/api/device/flights":
                 return self.send_json(200, hub.flights.snapshot() if hub.flights else
                                       {"schema": 1, "configured": False})
+            if self.path == "/api/device/proxy":
+                proxy = getattr(hub, "proxy", None)
+                try:
+                    wire = proxy.snapshot() if proxy else {"schema": 1, "configured": False}
+                except ValueError:
+                    return self.send_json(503, {"error": "proxy snapshot unavailable"})
+                return self.send_json(200, wire)
             if hasattr(hub, "record_device_diagnostics"):
                 hub.record_device_diagnostics(self.headers)
             self.send_json(200, hub.snapshot())
@@ -1679,6 +1697,8 @@ def make_handler(hub, device_token, agent_tokens):
                 return None
 
         def do_POST(self):
+            if self.path == REPORT_PATH:
+                return self.proxy_report()
             stores = {"/api/device/ota/": hub.ota, "/api/device/ext-ota/": hub.ext_ota}
             store = next((v for k, v in stores.items() if self.path in (k + "check", k + "report")), None)
             if store is not None:
@@ -1712,6 +1732,23 @@ def make_handler(hub, device_token, agent_tokens):
             payload["name"] = name  # the token decides the name, not the body
             hub.report(payload)
             self.send_json(200, {"ok": True})
+
+        def proxy_report(self):
+            proxy = getattr(hub, "proxy", None)
+            if not proxy or not proxy.enabled or not proxy.token:
+                return self.send_json(404, {"error": "not found"})
+            if not hmac.compare_digest(self.bearer().encode(), proxy.token.encode()):
+                return self.send_json(401, {"error": "unauthorized"})
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                return self.send_json(400, {"error": "invalid proxy report"})
+            payload = self.read_body()
+            if payload is None or not self.body_read:
+                return self.send_json(400, {"error": "invalid proxy report"})
+            try:
+                proxy.accept_report(payload)
+            except ValueError:
+                return self.send_json(400, {"error": "invalid proxy report"})
+            return self.send_json(200, {"ok": True})
 
         def ota_image(self, path, store, prefix):
             if not self.is_device():
@@ -1919,6 +1956,18 @@ def run_hub(args):
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             log("flights: bad configuration", type(e).__name__)
 
+    try:
+        proxy_conf = read_cred(creds, "proxy.json", required=False)
+        if proxy_conf:
+            config = json.loads(proxy_conf)
+            if config.get("enabled", True) is not False:
+                proxy_token = read_cred(creds, "proxy_token", required=False)
+                hub.proxy = ProxyHub(config, proxy_token)
+                threading.Thread(target=hub.proxy.loop, daemon=True).start()
+                log("proxy: enabled", len(hub.proxy.transits), "transits")
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        log("proxy: bad configuration", type(e).__name__)
+
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(creds / "hub.pem", creds / "hub.key")
@@ -1931,23 +1980,7 @@ def run_hub(args):
 # ---------------------------------------------------------------- agent
 
 def post_report(hub_url, ca_file, token, payload):
-    host_port = hub_url.split("//", 1)[1].split("/", 1)[0]
-    host, _, port = host_port.partition(":")
-    ctx = ssl.create_default_context(cafile=str(ca_file))
-
-    class Conn(http.client.HTTPSConnection):
-        def connect(self):
-            sock = socket.create_connection((host, int(port or 443)), timeout=10)
-            self.sock = ctx.wrap_socket(sock, server_hostname=HUB_CN)  # verify the pinned name
-
-    conn = Conn(host, int(port or 443), timeout=10)
-    body = json.dumps(payload).encode()
-    conn.request("POST", "/api/agent/report", body=body, headers={
-        "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    resp = conn.getresponse()
-    resp.read()
-    conn.close()
-    return resp.status
+    return post_pinned(hub_url, ca_file, token, payload, "/api/agent/report")
 
 
 def run_agent(args):
@@ -1975,7 +2008,7 @@ def run_agent(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=("hub", "agent", "once"))
+    p.add_argument("mode", choices=("hub", "agent", "proxy-agent", "once"))
     p.add_argument("--cred-dir", help="directory with credentials (default: $CREDENTIALS_DIRECTORY)")
     args = p.parse_args()
     if args.mode == "once":
@@ -1984,6 +2017,8 @@ def main():
         time.sleep(0.5)
         print(json.dumps(m.collect(os.environ.get("AGENT_NAME", socket.gethostname())), indent=2))
         return
+    if args.mode == "proxy-agent":
+        return run_proxy_agent(args, Metrics)
     (run_hub if args.mode == "hub" else run_agent)(args)
 
 

@@ -225,6 +225,7 @@ void dash_state_init(dash_state_t *st)
     memset(st, 0, sizeof(*st));
     st->net = DASH_NET_BOOTING;
     dash_health_init(&st->health);
+    dash_proxy_init(&st->proxy);
     dash_player_init(&st->player);
     for (int i = 0; i < DASH_WEIGHT_DAYS; ++i) {
         st->weight_hist[i] = DASH_NONE16;
@@ -576,6 +577,7 @@ dash_led_pattern_t dash_led_pattern(const dash_state_t *st, const dash_led_timer
     if (fresh == DASH_FRESH_OFFLINE) {
         return DASH_LED_OFFLINE; /* data can't be trusted; don't show stale red/green */
     }
+    dash_proxy_health_t proxy = dash_proxy_health(&st->proxy, now_s);
     if (st->have_hub) {
         dash_run_state_t latest = dash_latest_run(st);
         bool server_down = false;
@@ -583,12 +585,16 @@ dash_led_pattern_t dash_led_pattern(const dash_state_t *st, const dash_led_timer
             const dash_server_t *s = &st->servers[i];
             server_down |= s->ever_reported && !s->online;
         }
-        if (latest == DASH_RUN_FAILURE || server_down) {
+        if (latest == DASH_RUN_FAILURE || server_down || proxy == DASH_PROXY_HEALTH_FAIL) {
             return DASH_LED_RED;
         }
-        if (latest == DASH_RUN_RUNNING || latest == DASH_RUN_QUEUED) {
+        if (latest == DASH_RUN_RUNNING || latest == DASH_RUN_QUEUED || proxy == DASH_PROXY_HEALTH_WARN) {
             return DASH_LED_YELLOW;
         }
+    } else if (proxy == DASH_PROXY_HEALTH_FAIL) {
+        return DASH_LED_RED;
+    } else if (proxy == DASH_PROXY_HEALTH_WARN) {
+        return DASH_LED_YELLOW;
     }
     if (!focus && now_ms < t->success_until_ms) {
         return DASH_LED_GREEN_FLASH;

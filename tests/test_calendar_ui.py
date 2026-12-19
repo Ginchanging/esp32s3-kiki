@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="kiki-calendar-ui-") as temp:
     assert "page 3 -> 3  tool calendar -> calendar" in out, out
     assert "page 3 -> 3  tool calendar -> none" in out and "page 3 -> 4  tool none -> none" in out, out
     out = run("--swipe", "40,225,200,225")
-    assert "page 0 -> 6" in out, out
+    assert "page 0 -> 7" in out, out
     out = run("--tool", "calendar", "--swipe", "tap:120,40,2")
     assert "page 3 -> 0  tool calendar -> none" in out, out
     out = run("--night", "--swipe", "tap:89,147,1;tap:89,147,1")

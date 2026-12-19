@@ -1,0 +1,31 @@
+{
+  "hub": {
+    "enabled": true,
+    "name": "AWS-Oregon",
+    "aws": {
+      "host": "203.0.113.10",
+      "port": 443,
+      "sni": "aws.amazon.com",
+      "expected_ip": "203.0.113.10",
+      "quota_gb": 1024
+    },
+    "probe_period_s": 30,
+    "transits": [
+      {"name": "pro-香港-01", "region": "HK", "host": "transit-hk.example.com", "port": 58711},
+      {"name": "lite-日本01", "region": "JP", "host": "transit-jp.example.com", "port": 7443}
+    ]
+  },
+  "agent": {
+    "name": "AWS-Oregon",
+    "hub_url": "https://198.51.100.7:8443",
+    "period_s": 20,
+    "target_period_s": 300,
+    "ip_period_s": 300,
+    "expected_ip": "203.0.113.10",
+    "xray_service": "xray",
+    "xray_port": 443,
+    "iface": "auto",
+    "quota_gb": 1024,
+    "reset_day": 1
+  }
+}

@@ -29,6 +29,7 @@ static void touch_device_fields(dash_state_t *st, int seed)
     st->fetch_failures = seed;
     st->flights.fetch_failures = seed + 1;
     st->calendar.fetch_failures = seed + 2;
+    st->proxy.fetch_failures = seed + 3;
 }
 
 int main(int argc, char **argv)
@@ -60,6 +61,7 @@ int main(int argc, char **argv)
         if (ok) dash_model_commit_hub(&live, &copy);
         assert(live.temp_c == 20.5f + (float)i && live.muse_seq == (uint32_t)(7 + i));
         assert(!strcmp(live.music.title, direct.music.title) && live.flights.fetch_failures == i + 1);
+        assert(live.proxy.fetch_failures == i + 3);
         if (memcmp(&direct, &live, sizeof(direct)) != 0) {
             fprintf(stderr, "device fields lost in commit: %s\n", argv[i]);
             return 1;

@@ -304,6 +304,7 @@ bool app_demo_load(const char *name)
                 if (st->health.source_at[i]) st->health.source_at[i] += shift;
         }
         memset(&st->flights, 0, sizeof(st->flights));
+        dash_proxy_init(&st->proxy);
         if (dash_flights_parse(&st->flights, start, (size_t)(end-start))) {
             st->flights.fetched_at = now;
             for (int i = 0; i < st->flights.count; ++i) st->flights.aircraft[i].observed_at = now;
@@ -334,6 +335,7 @@ void app_demo_off(void)
     st->have_mi = false;
     dash_health_init(&st->health);
     memset(&st->flights, 0, sizeof(st->flights));
+    dash_proxy_init(&st->proxy);
     app_unlock(true);
     app_notify_token_changed(); /* wake the fetch task */
 }

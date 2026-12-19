@@ -1,0 +1,204 @@
+{
+  "schema": 1,
+  "generated_at": 1794544180,
+  "github": {
+    "repo": "ISBF-Lab/ISBFweb",
+    "fetched_at": 1794544160,
+    "runs": [
+      {
+        "id": 4,
+        "workflow": "ISBF frontend consistency",
+        "branch": "codex/mbti-zcw-93",
+        "run_number": 148,
+        "status": "completed",
+        "conclusion": "success",
+        "duration_s": 1794,
+        "updated_at": 1794543300
+      }
+    ],
+    "contrib": {
+      "user": "Ginchanging",
+      "levels": "101300201302000110002103003330331000201102031230033301024030302321412321104044003122142130021041021030423",
+      "week": 23,
+      "today": 4
+    }
+  },
+  "servers": [
+    {
+      "name": "aliyun-hub",
+      "online": true,
+      "reported_at": 1794544195,
+      "cpu_pct": 7.5,
+      "mem_pct": 41.2,
+      "disk_pct": 34,
+      "load1": 0.12,
+      "uptime_s": 1234567,
+      "services": [
+        {
+          "name": "feishu-bot",
+          "ok": true
+        },
+        {
+          "name": "esp-dash",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "name": "gcp-isbf",
+      "online": true,
+      "reported_at": 1794544188,
+      "cpu_pct": 23.4,
+      "mem_pct": 41.6,
+      "disk_pct": 43,
+      "load1": 0.9,
+      "uptime_s": 2000000,
+      "services": [
+        {
+          "name": "isbf-app",
+          "ok": true
+        },
+        {
+          "name": "caddy",
+          "ok": true
+        },
+        {
+          "name": "docker",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "name": "aliyun-codex",
+      "online": false,
+      "reported_at": 0
+    }
+  ],
+  "_sim": {
+    "now": 1794544200
+  },
+  "proxy": {
+    "schema": 1,
+    "configured": true,
+    "generated_at": 1794544197,
+    "health": "warn",
+    "hub_probe": {
+      "at": 1794544191,
+      "tcp_ok": true,
+      "tcp_ms": 148,
+      "tls_ok": true,
+      "tls_ms": 296,
+      "tls_code": 200,
+      "rtt_hist": [
+        147, 155, 152, 156, 163, 157, 155, 158, 149, 143, 146, 138, 132, 138, 137,
+        133, 143, 147, 145, 154, 159, 155, 159, 162, 153, 152, 153, 142, 138, 141,
+        134, 132, 140, 138, 138, 149, 151, 150, 159, 161, 155, 159, 158, 147, 147,
+        146, 136, 135, 139, 133, 135, 144, 142, 145, 156, 155, 154, 162, 159, 148
+      ]
+    },
+    "aws": {
+      "name": "AWS-Oregon",
+      "online": true,
+      "ever_reported": true,
+      "reported_at": 1794544192,
+      "expected_ip": "203.0.113.10",
+      "exit_ip": "203.0.113.10",
+      "ip_match": true,
+      "xray_ok": true,
+      "listen_443": true,
+      "xray_err": 0,
+      "conns": 4,
+      "peers": 2,
+      "rx_bps": 128400,
+      "tx_bps": 46200,
+      "month_mb": 18841,
+      "quota_gb": 1024,
+      "cpu_pct": 6.2,
+      "mem_pct": 31.5,
+      "disk_pct": 24.0,
+      "uptime_s": 864200
+    },
+    "targets": [
+      {
+        "name": "OpenAI",
+        "group": "ai",
+        "st": "ok",
+        "code": 401,
+        "ms": 42
+      },
+      {
+        "name": "ChatGPT",
+        "group": "ai",
+        "st": "warn",
+        "code": 403,
+        "ms": 88
+      },
+      {
+        "name": "Claude",
+        "group": "ai",
+        "st": "ok",
+        "code": 401,
+        "ms": 51
+      },
+      {
+        "name": "Gemini",
+        "group": "ai",
+        "st": "ok",
+        "code": 404,
+        "ms": 29
+      },
+      {
+        "name": "Netflix",
+        "group": "stream",
+        "st": "ok",
+        "code": 200,
+        "ms": 76
+      },
+      {
+        "name": "Disney+",
+        "group": "stream",
+        "st": "warn",
+        "code": 403,
+        "ms": 64
+      }
+    ],
+    "transits": [
+      {
+        "name": "pro-香港-01",
+        "reg": "HK",
+        "ok": true,
+        "ms": 24,
+        "ok_pct": 100
+      },
+      {
+        "name": "直连-香港01",
+        "reg": "HK",
+        "ok": true,
+        "ms": 38,
+        "ok_pct": 100
+      },
+      {
+        "name": "lite-台湾01",
+        "reg": "TW",
+        "ok": false,
+        "ms": 0,
+        "ok_pct": 95
+      },
+      {
+        "name": "lite-日本01",
+        "reg": "JP",
+        "ok": true,
+        "ms": 54,
+        "ok_pct": 100
+      },
+      {
+        "name": "pro-新加坡01",
+        "reg": "SG",
+        "ok": true,
+        "ms": 77,
+        "ok_pct": 100
+      }
+    ],
+    "events": []
+  }
+}

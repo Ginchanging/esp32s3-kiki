@@ -3,7 +3,7 @@
 #   esp-hub (8.138.182.186, root) · gcp-isbf (34.68.253.253, ginm + sudo) · aliyun-codex (8.155.132.213, root)
 # Backend targets manage /opt/esp-dash, /etc/esp-dash and their systemd unit.
 # ha-proxy additionally installs Caddy's signed stable package and its domain import.
-#   ./deploy.sh hub | gcp | codex | all | ha   (ha = Home Assistant for Mi Home, hub only)
+#   ./deploy.sh hub | gcp | codex | aws | all | ha   (ha = Home Assistant for Mi Home, hub only)
 set -euo pipefail
 cd "$(dirname "$0")"
 SEC=secrets
@@ -11,12 +11,12 @@ SEC=secrets
 push() { # host unit-file credential-pairs...
   local host="$1" unit="$2"; shift 2
   local tmp; tmp="$(ssh "$host" mktemp -d)"
-  scp -q dashd.py ota.py music.py health.py ha_setup.py health_watch.py flight_coord_LICENSE.txt "$unit" "$host:$tmp/"
+  scp -q dashd.py ota.py music.py health.py proxy.py ha_setup.py health_watch.py flight_coord_LICENSE.txt "$unit" "$host:$tmp/"
   local creds=()
   while [ $# -gt 0 ]; do scp -q "$1" "$host:$tmp/cred_$2"; creds+=("$2"); shift 2; done
   ssh "$host" "sudo -n bash -s" <<EOF
 set -e
-python3 -m py_compile $tmp/dashd.py
+python3 -m py_compile $tmp/dashd.py $tmp/proxy.py
 install -d -m 755 /opt/esp-dash
 if [ -f /opt/esp-dash/dashd.py ]; then install -m 644 /opt/esp-dash/dashd.py /opt/esp-dash/dashd.py.previous; fi
 if [ -f /etc/systemd/system/$(basename "$unit") ]; then cp /etc/systemd/system/$(basename "$unit") /etc/systemd/system/$(basename "$unit").previous; fi
@@ -24,6 +24,7 @@ install -m 644 $tmp/dashd.py /opt/esp-dash/dashd.py
 install -m 644 $tmp/ota.py /opt/esp-dash/ota.py
 install -m 644 $tmp/music.py /opt/esp-dash/music.py
 install -m 644 $tmp/health.py /opt/esp-dash/health.py
+install -m 644 $tmp/proxy.py /opt/esp-dash/proxy.py
 install -m 644 $tmp/ha_setup.py /opt/esp-dash/ha_setup.py
 install -m 644 $tmp/health_watch.py /opt/esp-dash/health_watch.py
 install -d -m 755 /opt/esp-dash/firmware
@@ -53,10 +54,13 @@ agent_unit() { # name services -> path of a filled-in unit file
 deploy_hub() {
   # ha_token is written on the hub by set_ha_token.sh; an empty one just disables Mi Home
   ssh esp-hub 'install -d -m 700 /etc/esp-dash; [ -e /etc/esp-dash/ha_token ] || install -m 600 /dev/null /etc/esp-dash/ha_token; [ -e /etc/esp-dash/flights.json ] || install -m 600 /dev/null /etc/esp-dash/flights.json; [ -e /etc/esp-dash/health.json ] || install -m 600 /dev/null /etc/esp-dash/health.json; [ -e /etc/esp-dash/music_token ] || install -m 600 /dev/null /etc/esp-dash/music_token'
+  ssh esp-hub 'for cred in proxy.json proxy_token; do [ -e "/etc/esp-dash/$cred" ] || install -m 600 /dev/null "/etc/esp-dash/$cred"; done'
   local extra_creds=()
   if [ -f "$SEC/flights.json" ]; then extra_creds=("$SEC/flights.json" flights.json); fi
   # Album-cover uploads from scripts/now_playing.py; an empty token makes the hub refuse them.
   if [ -f "$SEC/music_token" ]; then extra_creds+=("$SEC/music_token" music_token); fi
+  if [ -f "$SEC/proxy.json" ]; then extra_creds+=("$SEC/proxy.json" proxy.json); fi
+  if [ -f "$SEC/proxy_token" ]; then extra_creds+=("$SEC/proxy_token" proxy_token); fi
   push esp-hub esp-dash-hub.service \
     certs/hub.pem hub.pem certs/hub.key hub.key \
     "$SEC/device_token" device_token "$SEC/agent_tokens.json" agent_tokens.json \
@@ -69,6 +73,16 @@ deploy_gcp() {
 deploy_codex() {
   push aliyun-codex "$(agent_unit aliyun-codex 'isbf-one=tcp:127.0.0.1:443,dev=tcp:127.0.0.1:3000,codex=proc:app-server-daemon')" \
     certs/hub.pem hub.pem "$SEC/agent_aliyun-codex" agent_token
+}
+deploy_aws() {
+  local host="${AWS_SSH:-aws-oregon}"
+  if [ ! -s "$SEC/proxy_token" ] || [ ! -s "$SEC/proxy_agent.json" ]; then
+    echo "Run scripts/sync_proxy_config.py before deploying the proxy agent." >&2
+    return 1
+  fi
+  ssh "$host" 'sudo -n systemd-sysusers --inline '\''u esp-dash-proxy - "ESP32 proxy monitor"'\'''
+  push "$host" esp-dash-proxy-agent.service certs/hub.pem hub.pem \
+    "$SEC/proxy_token" proxy_token "$SEC/proxy_agent.json" proxy_agent.json
 }
 
 # Home Assistant + the official Xiaomi Home integration on esp-hub (localhost:8123 only).
@@ -150,6 +164,7 @@ case "${1:-all}" in
   health) ssh esp-hub python3 /opt/esp-dash/ha_setup.py bind "${@:2}" ;;
   gcp) deploy_gcp ;;
   codex) deploy_codex ;;
+  aws) deploy_aws ;;
   all) deploy_hub; deploy_gcp; deploy_codex; check_ha_health ;;
-  *) echo "usage: $0 hub|gcp|codex|all|ha|ha-proxy|health [--device ID]" >&2; exit 2 ;;
+  *) echo "usage: $0 hub|gcp|codex|aws|all|ha|ha-proxy|health [--device ID]" >&2; exit 2 ;;
 esac

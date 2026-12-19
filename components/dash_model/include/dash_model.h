@@ -14,6 +14,7 @@
 #include "dash_flights.h"
 #include "dash_calendar.h"
 #include "dash_health.h"
+#include "dash_proxy.h"
 #include "dash_idle.h"
 #include "dash_music.h"
 #include "dash_player.h"
@@ -24,7 +25,7 @@ extern "C" {
 #endif
 
 #define DASH_MAX_RUNS 5
-#define DASH_MAX_SERVERS 3
+#define DASH_MAX_SERVERS 4
 #define DASH_MAX_SERVICES 4
 #define DASH_MAX_EVENTS 8
 #define DASH_MAX_MUSE 5
@@ -113,6 +114,7 @@ typedef enum {
     DASH_SRC_KIKI, /* Kiki's own diary / weekly report */
     DASH_SRC_IPHONE,
     DASH_SRC_EXT, /* extension board hotspot alerts; append new sources after this */
+    DASH_SRC_PROXY,
 } dash_msg_src_t;
 typedef enum { DASH_MSG_INFO = 0, DASH_MSG_DONE, DASH_MSG_ATTENTION, DASH_MSG_ERROR } dash_msg_kind_t;
 
@@ -220,6 +222,7 @@ typedef struct {
     dash_flights_t flights;
     dash_calendar_t calendar;
     dash_health_t health;
+    dash_proxy_t proxy; /* Independent endpoint; dash_model_commit_hub leaves this alone. */
     dash_ota_status_t ota; /* device-owned; independent of hub dashboard freshness */
 
     /* --- fetch bookkeeping (device side) --- */

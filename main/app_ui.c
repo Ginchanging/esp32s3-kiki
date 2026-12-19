@@ -499,6 +499,8 @@ void ui_task(void *arg)
     dash_state_t *local = &snapshot->state;
     app_ota_ui_startup("ui_first_update");
     static dash_event_cursor_t cursor;
+    static dash_proxy_cursor_t proxy_cursor;
+    int64_t next_proxy_notice = 0;
     uint32_t muse_seen = 0;
     int64_t next_update = 0, next_spectrum = 0, next_stats = 30000;
     uint32_t busy_max = 0, busy_total = 0;
@@ -595,6 +597,16 @@ void ui_task(void *arg)
                     app_led_timers_locked()->success_until_ms = now_ms + 5000;
                     app_unlock(false);
                 }
+            }
+            static dash_proxy_event_t proxy_event;
+            /* A burst may contain a failure and recovery in one poll. Give each message
+             * a turn in the existing newest-message popup and LED path. */
+            if (now_ms >= next_proxy_notice &&
+                dash_proxy_take_new(&proxy_cursor, &local->proxy, now, &proxy_event, 1)) {
+                static dash_muse_msg_t msg;
+                if (dash_ui_proxy_event_msg(&proxy_event, &msg)) app_agent_arrived(&msg, msg.ts);
+                next_proxy_notice = now_ms + 6000;
+                printf("dash: proxy event kind=%u lvl=%u\n", (unsigned)proxy_event.kind, (unsigned)proxy_event.level);
             }
             next_update = now_ms + 1000;
             /* The UI stack's high-water mark, logged whenever it reaches a new low. */

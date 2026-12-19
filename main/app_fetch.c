@@ -109,7 +109,7 @@ static int hub_attempt(const char *post, int post_len, char *out, int cap, int *
 int app_hub_json(const char *url, const char *token, const char *post, char *out, int cap, int *len)
 {
     const int64_t started_us = esp_timer_get_time();
-    int timeout_ms = !strcmp(url, DASH_HUB_FLIGHTS_URL) ? 5000 : 10000;
+    int timeout_ms = (!strcmp(url, DASH_HUB_FLIGHTS_URL) || !strcmp(url, DASH_HUB_PROXY_URL)) ? 5000 : 10000;
     if (!strncmp(url, DASH_HUB_ACTIONS_URL "?", sizeof(DASH_HUB_ACTIONS_URL "?") - 1)) timeout_ms = 6000;
     if (!hub) {
         esp_http_client_config_t cfg = {
@@ -171,28 +171,40 @@ int app_hub_json(const char *url, const char *token, const char *post, char *out
     return status;
 }
 
-/* Parsing a status reply takes 20-45 ms, too long for the UI, LED and extension
- * tasks to wait for the state mutex. So the fetch task parses a copy and commits
- * only the hub's part (or the flights) under the mutex. Fetch task only. */
-static bool parse_reply(bool flight, size_t len)
+typedef enum { FETCH_STATUS, FETCH_PROXY, FETCH_FLIGHTS } fetch_kind_t;
+
+/* Parse in PSRAM so the UI, LED and extension tasks only wait for the commit.
+ * The three replies update independent fields. Fetch task only. */
+static bool parse_reply(fetch_kind_t kind, size_t len)
 {
     static dash_state_t *copy; /* PSRAM, kept */
     if (!copy) copy = heap_caps_malloc(sizeof(*copy), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!copy && kind == FETCH_PROXY) return false;
     dash_state_t *st = app_lock();
-    if (!copy) { /* no PSRAM to spare: parse in place, as before */
-        bool ok = !app_demo_active() && (flight ? dash_flights_parse(&st->flights, body, len)
-                                                : dash_model_parse(st, body, len));
+    if (!copy) { /* retain the existing fallback for status and flights */
+        bool ok = !app_demo_active() && (kind == FETCH_FLIGHTS ? dash_flights_parse(&st->flights, body, len)
+                                                              : dash_model_parse(st, body, len));
         app_unlock(ok);
         return ok;
     }
-    if (flight) copy->flights = st->flights;
-    else *copy = *st;
+    if (kind == FETCH_STATUS) *copy = *st;
     app_unlock(false);
-    bool ok = flight ? dash_flights_parse(&copy->flights, body, len) : dash_model_parse(copy, body, len);
+    bool ok;
+    switch (kind) {
+    case FETCH_STATUS: ok = dash_model_parse(copy, body, len); break;
+    case FETCH_PROXY: ok = dash_proxy_parse(&copy->proxy, body, len); break;
+    case FETCH_FLIGHTS: ok = dash_flights_parse(&copy->flights, body, len); break;
+    default: return false;
+    }
     st = app_lock();
     ok = ok && !app_demo_active(); /* DEMO began meanwhile: its fixture stays */
-    if (ok && flight) st->flights = copy->flights; /* only this task and DEMO write flights */
-    else if (ok) dash_model_commit_hub(st, copy);
+    if (ok) {
+        switch (kind) {
+        case FETCH_STATUS: dash_model_commit_hub(st, copy); break;
+        case FETCH_PROXY: st->proxy = copy->proxy; break;
+        case FETCH_FLIGHTS: st->flights = copy->flights; break;
+        }
+    }
     app_unlock(ok);
     return ok;
 }
@@ -328,7 +340,7 @@ void fetch_task(void *arg)
     bool warned_no_token = false;
     char mi_dev[16];
     int mi_on, mi_bri, mi_wait;
-    int64_t next_status = 0, next_flight = 0, next_calendar = 0;
+    int64_t next_status = 0, next_proxy = 0, next_flight = 0, next_calendar = 0;
     int64_t next_body_retry = 0;
     fetch_handle = xTaskGetCurrentTaskHandle();
     for (;;) {
@@ -343,7 +355,7 @@ void fetch_task(void *arg)
         if (!token_loaded || token_changed) {
             app_nvs_get_str("dash", "token", token, sizeof(token));
             token_loaded = campus_net_storage_ready();
-            next_status = next_flight = 0;
+            next_status = next_proxy = next_flight = 0;
             next_calendar = 0;
         }
         if (app_demo_active()) {
@@ -415,11 +427,21 @@ void fetch_task(void *arg)
             printf("dash: calendar %s http=%d bytes=%d\n", !current ? "superseded" : success ? "ok" : "failed", http, calendar_len);
             next_calendar = esp_timer_get_time()/1000+(success ? 60000 : 10000);
             /* Keep the normal status/flight deadlines: an agenda request must
-             * not starve either one, even during rapid date selections. */
+         * not starve the other endpoints, even during rapid date selections. */
             now_ms = esp_timer_get_time()/1000;
         }
-        bool flight = now_ms < next_status;
-        if (flight && now_ms < next_flight) {
+        fetch_kind_t kind;
+        const char *url;
+        if (now_ms >= next_status) {
+            kind = FETCH_STATUS;
+            url = DASH_HUB_STATUS_URL;
+        } else if (now_ms >= next_proxy) {
+            kind = FETCH_PROXY;
+            url = DASH_HUB_PROXY_URL;
+        } else if (now_ms >= next_flight) {
+            kind = FETCH_FLIGHTS;
+            url = DASH_HUB_FLIGHTS_URL;
+        } else {
             fetch_action_detail(token);
             /* Idle: a Mi tap, agenda day, Actions job or record wakes this early. */
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
@@ -428,11 +450,13 @@ void fetch_task(void *arg)
 
         int len = 0;
         int64_t t0 = esp_timer_get_time();
-        int status = hub_request(flight ? DASH_HUB_FLIGHTS_URL : DASH_HUB_STATUS_URL, token, NULL, &len);
+        int status = hub_request(url, token, NULL, &len);
         int ms = (int)((esp_timer_get_time() - t0) / 1000);
-        const bool ok = status == 200 && !app_demo_active() && parse_reply(flight, (size_t)len);
+        const bool ok = status == 200 && !app_demo_active() && parse_reply(kind, (size_t)len);
         dash_state_t *st = app_lock();
-        if (flight) {
+        if (kind == FETCH_PROXY) {
+            if (!ok && !app_demo_active()) ++st->proxy.fetch_failures;
+        } else if (kind == FETCH_FLIGHTS) {
             if (ok) st->flights.fetch_failures = 0;
             else if (!app_demo_active()) ++st->flights.fetch_failures;
         } else if (ok) {
@@ -445,8 +469,10 @@ void fetch_task(void *arg)
         int runs = st->run_count, servers = st->server_count;
         int aircraft = st->flights.count;
         app_unlock(true);
-        if (!flight) app_ota_hub_result(status, ok);
-        if (flight) {
+        if (kind == FETCH_STATUS) app_ota_hub_result(status, ok);
+        if (kind == FETCH_PROXY) {
+            printf("dash: proxy %s http=%d bytes=%d ms=%d\n", ok ? "ok" : "failed", status, len, ms);
+        } else if (kind == FETCH_FLIGHTS) {
             printf("dash: flights %s http=%d bytes=%d ms=%d aircraft=%d\n", ok ? "ok" : "failed",
                    status, len, ms, aircraft);
         } else if (ok) {
@@ -458,8 +484,11 @@ void fetch_task(void *arg)
         }
 
         int64_t done_ms = esp_timer_get_time() / 1000;
-        if (flight) next_flight = done_ms + DASH_FLIGHT_PERIOD_MS;
-        else next_status = done_ms + (ok ? DASH_FETCH_PERIOD_MS : 10000);
+        switch (kind) {
+        case FETCH_STATUS: next_status = done_ms + (ok ? DASH_FETCH_PERIOD_MS : 10000); break;
+        case FETCH_PROXY: next_proxy = done_ms + (ok ? DASH_PROXY_PERIOD_MS : 10000); break;
+        case FETCH_FLIGHTS: next_flight = done_ms + DASH_FLIGHT_PERIOD_MS; break;
+        }
         fetch_action_detail(token);
         vTaskDelay(pdMS_TO_TICKS(10));
     }

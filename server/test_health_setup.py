@@ -147,10 +147,15 @@ if Path(sys.argv[0]).name == 'python3':
         hub.github = {"repo": "😀"*47, "fetched_at": 1900000000, "runs": [
             {"id": 99999999999, "workflow": "😀"*47, "branch": "😀"*39,
              "run_number": 99999999, "status": "completed", "conclusion": "failure",
-             "duration_s": 999999, "updated_at": 1900000000} for _ in range(4)]}
+             "duration_s": 999999, "updated_at": 1900000000} for _ in range(dashd.GITHUB_RUNS)]}
         for s in hub.servers.values():
             s.update(services=[{"name": "😀"*19, "ok": False} for _ in range(4)])
         hub.cpu_hist = {n: [(i, 100) for i in range(60)] for n in hub.servers}
+        hub.proxy = SimpleNamespace(enabled=True, server_status=lambda: {
+            "name": "😀"*5, "online": True, "reported_at": 4102444800,
+            "cpu_pct": 100.0, "mem_pct": 99.99, "disk_pct": 99.99, "uptime_s": 4102444800,
+            "services": [{"name": "Xray", "ok": False}], "cpu_hist": [100]*60,
+        })
         hub.events = [{"id": 1900000000000+i, "kind": "run_succeeded", "subject": "😀"*79}
                       for i in range(8)]
         hub.contrib = {"user": "😀"*23, "levels": "4"*105, "week": 999, "today": 999}
@@ -178,6 +183,8 @@ if Path(sys.argv[0]).name == 'python3':
         hub.health = SimpleNamespace(snapshot=lambda: health)
         snapshot = hub.snapshot()
         self.assertLessEqual(len(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode()), 8192)
+        self.assertEqual(len(snapshot["servers"]), 4)
+        self.assertLessEqual(len(snapshot["servers"][-1]["name"].encode()), 19)
         self.assertEqual(snapshot["events"][-1]["id"], hub.events[-1]["id"])
         self.assertEqual(len(hub.cpu_hist[next(iter(hub.servers))]), 60)
 

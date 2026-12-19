@@ -230,6 +230,8 @@ void app_player_print_status(const char *prefix);
 #define DASH_HUB_BASE "https://8.138.182.186:8443"
 #define DASH_HUB_STATUS_URL DASH_HUB_BASE "/api/device/status"
 #define DASH_HUB_FLIGHTS_URL DASH_HUB_BASE "/api/device/flights"
+#define DASH_HUB_PROXY_URL DASH_HUB_BASE "/api/device/proxy"
+#define DASH_PROXY_PERIOD_MS 20000
 #define DASH_HUB_MI_URL DASH_HUB_BASE "/api/device/mi" /* Mi Home control (POST) */
 #define DASH_HUB_CALENDAR_URL DASH_HUB_BASE "/api/device/calendar"
 #define DASH_HUB_ACTIONS_URL DASH_HUB_BASE "/api/device/actions"
