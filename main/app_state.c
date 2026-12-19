@@ -231,9 +231,7 @@ bool app_cover_take(char id[DASH_COVER_ID_LEN + 1], uint16_t **px)
 bool app_music_arrived(const char *payload, size_t len, int64_t now, bool replayed)
 {
     static dash_music_t m; /* off the MQTT task stack */
-    int64_t sent_ts;
-    if (!dash_music_parse(payload, len, now, &m, &sent_ts)) return false;
-    if (replayed && m.playing && !dash_music_replay_ok(sent_ts, now)) return false;
+    if (!dash_music_parse_push(payload, len, now, replayed, &m)) return false;
     dash_state_t *st = app_lock();
     st->mac_music = m;
     dash_player_now_playing(&st->player, &st->mac_music, now, &st->music); /* a newer push beats a paused record */

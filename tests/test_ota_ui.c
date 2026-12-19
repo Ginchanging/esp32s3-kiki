@@ -33,6 +33,14 @@ static uint32_t region(int x, int y, int w, int h)
 }
 int main(void)
 {
+    /* Reboot with an unacknowledged result, including after a USB reflash. */
+    assert(dash_ota_report_phase(DASH_OTA_SUCCEEDED, false, false) == DASH_OTA_FAILED);
+    assert(dash_ota_report_phase(DASH_OTA_SUCCEEDED, false, true) == DASH_OTA_FAILED);
+    assert(dash_ota_report_phase(DASH_OTA_SUCCEEDED, true, false) == DASH_OTA_VALIDATING);
+    assert(dash_ota_report_phase(DASH_OTA_SUCCEEDED, true, true) == DASH_OTA_SUCCEEDED);
+    assert(dash_ota_report_phase(DASH_OTA_ROLLED_BACK, false, true) == DASH_OTA_ROLLED_BACK);
+    assert(dash_ota_report_phase(DASH_OTA_FAILED, true, true) == DASH_OTA_FAILED);
+
     lv_init();
     lv_tick_set_cb(clock_ms);
     lv_display_t *d = lv_display_create(240, 320);

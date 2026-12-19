@@ -80,6 +80,14 @@ int main(void)
     assert(!dash_music_replay_ok(NOW - DASH_MUSIC_REPLAY_S, NOW));
     assert(!dash_music_replay_ok(0, NOW)); /* plain text carries no ts */
     assert(!dash_music_replay_ok(NOW + 120, NOW));
+    /* A replayed pause can also hide the newer record on the speaker. */
+    const char *pause = "{\"p\":0,\"t\":\"Yesterday\",\"s\":\"mac\",\"ts\":1764213600}";
+    assert(!dash_music_parse_push(pause, strlen(pause), NOW, true, &m));
+    assert(dash_music_parse_push(pause, strlen(pause), NOW, false, &m));
+    assert(dash_music_parse_push(pause, strlen(pause), NOW - 86400 + 30, true, &m));
+    assert(!m.playing && !strcmp(m.title, "Yesterday"));
+    assert(!dash_music_parse_push("Song", 4, NOW, true, &m));
+    assert(dash_music_parse_push("stop", 4, NOW, true, &m) && !m.title[0]);
     puts("music ok");
     return 0;
 }

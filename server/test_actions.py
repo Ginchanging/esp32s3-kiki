@@ -3,6 +3,7 @@ import io
 import json
 import threading
 import unittest
+import urllib.error
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -18,6 +19,40 @@ def response(**payload):
 class ActionsTest(unittest.TestCase):
     def setUp(self):
         self.hub = dashd.Hub("example/desk", [], "github-test-token")
+
+    def test_failed_poll_keeps_runs_and_their_etag_until_retry_succeeds(self):
+        before = response(workflow_runs=[{"id": 1, "status": "in_progress"}])
+        before.headers["ETag"] = '"before"'
+        with patch("dashd.urllib.request.urlopen", return_value=before):
+            self.hub.poll_github()
+        cached = self.hub.github
+        broken = response()
+        broken.read = unittest.mock.Mock(side_effect=http.client.IncompleteRead(b"{", 100))
+        truncated = io.BytesIO(b'{"workflow_runs":')
+        truncated.headers = {"ETag": '"after"'}
+        for reply in (broken, truncated, response(), response(workflow_runs=[{"id": 1, "updated_at": "bad"}])):
+            with self.subTest(reply=reply), patch("dashd.urllib.request.urlopen", return_value=reply):
+                self.hub.poll_github()
+                self.assertIs(self.hub.github, cached)
+                self.assertEqual(self.hub.etag, '"before"')
+
+        after = response(workflow_runs=[{"id": 1, "status": "completed", "conclusion": "success"}])
+        with patch("dashd.urllib.request.urlopen", return_value=after) as request:
+            self.hub.poll_github()
+        self.assertEqual(request.call_args.args[0].get_header("If-none-match"), '"before"')
+        self.assertEqual(self.hub.github["runs"][0]["conclusion"], "success")
+        self.assertEqual(self.hub.etag, '"runs"')
+        self.assertEqual([e["kind"] for e in self.hub.events], ["run_succeeded"])
+
+    def test_not_modified_refreshes_only_a_cached_snapshot(self):
+        unchanged = urllib.error.HTTPError("https://example.org", 304, "Not Modified", {}, None)
+        with patch("dashd.urllib.request.urlopen", side_effect=[unchanged, response(workflow_runs=[]), unchanged]):
+            self.hub.poll_github()
+            self.assertEqual(self.hub.github["fetched_at"], 0)
+            self.hub.poll_github()
+            with patch("dashd.time.time", return_value=1790000000):
+                self.hub.poll_github()
+            self.assertEqual(self.hub.github["fetched_at"], 1790000000)
 
     def test_status_keeps_five_runs_with_attempts(self):
         runs = [{"id": i, "run_number": i, "run_attempt": 2 if i == 12 else 1,

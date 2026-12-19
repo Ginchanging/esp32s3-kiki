@@ -108,6 +108,18 @@ class StoreTest(unittest.TestCase):
         self.report(job, "succeeded", new)
         self.assertEqual(self.store.status()["job"]["stage"], "succeeded")
 
+    def test_usb_replacement_closes_old_job_without_confirming_the_wrong_image(self):
+        job = self.publish()
+        self.report(job, "downloading")
+        self.store.check({**self.device, "slot": "ota_1", "elf_sha256": "1" * 64, "verified": False})
+        replacement = {**self.device, "elf_sha256": "2" * 64}
+        with self.assertRaises(ValueError):
+            self.report(job, "succeeded", replacement)
+        self.store.report({**replacement, "job_id": job["job_id"], "stage": "failed", "error": "image_replaced"})
+        self.assertIsNone(self.store.check(replacement)["update"])
+        self.assertEqual(self.store.status()["job"]["stage"], "failed")
+        self.assertNotEqual(self.publish()["job_id"], job["job_id"])
+
     def test_routine_checks_do_not_rewrite_state(self):
         saves = []
         save = self.store.save

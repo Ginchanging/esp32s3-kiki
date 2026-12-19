@@ -81,7 +81,7 @@ static struct {
     /* Sleep: a black shield on the system layer while the screen is off. */
     lv_obj_t *sleep_shield;
     lv_timer_t *sleep_timer;
-    uint32_t sleep_awake_until, sleep_blank_from;
+    uint32_t sleep_blank_from;
     bool sleep_force; /* chosen by hand: dark at once, until the next touch */
     lv_obj_t *tv, *tiles[DASH_UI_PAGES], *dots[DASH_UI_PAGES];
     lv_obj_t *tool_menu, *tool_back, *tool_back_hit, *tool_pane[DASH_TOOL_COUNT];
@@ -157,6 +157,7 @@ static struct {
     dash_pomo_phase_t phase, paused_from;
     uint32_t end_tick, remain_ms;
     int count, minutes, yday;
+    int pending_count, pending_minutes; /* completed before the clock was set */
     int focus_minutes, session_minutes;
     dash_ui_pomo_duration_cb_t duration_cb;
     lv_timer_t *save_timer;
@@ -449,11 +450,20 @@ static int local_yday(int64_t utc)
 
 /* ------------------------------------------------------------------ pomodoro */
 
-static void pomo_changed(void)
+static void pomo_commit_day(void)
 {
-    if (ui.last_now > 1700000000) { /* only with a real clock */
-        dash_pomo_week_put(pomo.week, dash_local_day(ui.last_now), pomo.count, pomo.minutes);
+    /* Never replace the restored NVS totals with a boot-time date. */
+    if (!last_state->clock_valid || ui.last_now <= 1700000000) return;
+    int today = local_yday(ui.last_now);
+    if (today == pomo.yday && !pomo.pending_count) return;
+    if (today != pomo.yday) {
+        pomo.yday = today;
+        pomo.count = pomo.minutes = 0;
     }
+    pomo.count += pomo.pending_count;
+    pomo.minutes += pomo.pending_minutes;
+    pomo.pending_count = pomo.pending_minutes = 0;
+    dash_pomo_week_put(pomo.week, dash_local_day(ui.last_now), pomo.count, pomo.minutes);
     if (ui.pomo_cb) {
         ui.pomo_cb(pomo.count, pomo.minutes, pomo.yday);
     }
@@ -522,26 +532,22 @@ static void pomo_reset(void)
 
 static bool pomo_tick(void)
 {
-    if (ui.last_now && local_yday(ui.last_now) != pomo.yday) {
-        pomo.yday = local_yday(ui.last_now);
-        pomo.count = pomo.minutes = 0;
-        pomo_changed();
-    }
+    bool finished = false;
     if ((pomo.phase == DASH_POMO_FOCUS || pomo.phase == DASH_POMO_BREAK) && pomo_remaining() == 0) {
         if (pomo.phase == DASH_POMO_FOCUS) {
-            pomo.count++;
-            pomo.minutes += pomo.session_minutes;
-            pomo_changed();
+            pomo.pending_count++;
+            pomo.pending_minutes += pomo.session_minutes;
             pomo.phase = DASH_POMO_BREAK;
             pomo.end_tick = tick_now() + BREAK_MS;
             dash_cat_react(DASH_CAT_REACT_POMO_DONE);
             bubble_say(dash_tr(S_REACT_POMO_DONE), 6000);
-            return true;
+            finished = true;
         } else {
             pomo.phase = DASH_POMO_IDLE;
         }
     }
-    return false;
+    pomo_commit_day();
+    return finished;
 }
 
 /* ------------------------------------------------------------------ Kiki's bubble */
@@ -2214,7 +2220,8 @@ static void update_pomodoro(void)
     set_text(ui.pomo_btn_lbl[0], dash_tr(pomo.phase == DASH_POMO_IDLE     ? S_POMO_START
                                          : pomo.phase == DASH_POMO_PAUSED ? S_POMO_RESUME
                                                                           : S_POMO_PAUSE));
-    snprintf(buf, sizeof(buf), dash_tr(S_POMO_TODAY_FMT), pomo.count, pomo.minutes);
+    snprintf(buf, sizeof(buf), dash_tr(S_POMO_TODAY_FMT), pomo.count + pomo.pending_count,
+             pomo.minutes + pomo.pending_minutes);
     set_text(ui.pomo_stats, buf);
     snprintf(buf, sizeof(buf), dash_tr(pomo.phase == DASH_POMO_IDLE ? S_POMO_DURATION_FMT
                                                                    : S_POMO_NEXT_FMT), pomo.focus_minutes);
@@ -2801,7 +2808,6 @@ static bool sleep_dark(void)
         ui.sleep_force = false;
         return false;
     }
-    if ((int32_t)(tick_now() - ui.sleep_awake_until) < 0) return false;
     lv_display_t *d = ui_display();
     uint32_t idle = d ? lv_display_get_inactive_time(d) : UINT32_MAX;
     if (ui.sleep_force) {
@@ -2811,10 +2817,10 @@ static bool sleep_dark(void)
     return idle >= SLEEP_AWAKE_MS;
 }
 
-static void sleep_wake(uint32_t ms)
+static void sleep_wake(void)
 {
     ui.sleep_force = false;
-    ui.sleep_awake_until = tick_now() + ms;
+    /* All wake sources use LVGL's wrap-safe inactivity timer for the same 30 s. */
     lv_display_t *d = ui_display();
     if (d) lv_display_trigger_activity(d);
     sleep_sync();
@@ -2826,7 +2832,7 @@ static void sleep_shield_pressed(lv_event_t *e)
     (void)e;
     lv_indev_t *indev = lv_indev_active();
     if (indev) lv_indev_wait_release(indev);
-    sleep_wake(0);
+    sleep_wake();
 }
 
 static void sleep_sync(void)
@@ -2865,7 +2871,6 @@ static void focus_changed(dash_focus_t mode, bool by_hand)
     if (mode == DASH_FOCUS_SLEEP && by_hand) {
         ui.sleep_force = true;
         ui.sleep_blank_from = tick_now();
-        ui.sleep_awake_until = 0;
     }
     if (ui.top_moon.img) show(ui.top_moon.img, mode != DASH_FOCUS_OFF);
     if (mode == DASH_FOCUS_SLEEP) dash_music_ui_player(DASH_PLAYER_PAUSE, -1); /* no record in the dark */
@@ -2881,7 +2886,7 @@ static notice_t notice_gate(int src, int kind)
     dash_focus_t mode = dash_cc_ui_focus();
     if (mode == DASH_FOCUS_OFF) return NOTICE_SHOW;
     if (dash_focus_breaks_through(src, kind)) {
-        if (mode == DASH_FOCUS_SLEEP) sleep_wake(SLEEP_AWAKE_MS);
+        if (mode == DASH_FOCUS_SLEEP) sleep_wake();
         return NOTICE_SHOW;
     }
     /* Quiet: Kiki may still react on the room, without a popup. Sleep: nothing at all. */
@@ -3577,7 +3582,7 @@ void dash_ui_knob_at(dash_knob_ev_t ev, int steps, uint32_t at_ms)
 {
     if (sleep_dark()) { /* the first knob use only lights a sleeping screen */
         knob_cancel_clicks();
-        sleep_wake(0);
+        sleep_wake();
         return;
     }
     if (ui.scr) lv_display_trigger_activity(lv_obj_get_display(ui.scr)); /* keeps it lit */

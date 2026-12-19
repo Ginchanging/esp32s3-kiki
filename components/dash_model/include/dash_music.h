@@ -46,6 +46,8 @@ bool dash_music_parse(const char *payload, size_t len, int64_t now, dash_music_t
 /* Whether a push that arrived right after (re)subscribing is fresh enough to show:
  * only JSON carries "ts", so replayed plain text is always dropped. */
 bool dash_music_replay_ok(int64_t sent_ts, int64_t now);
+/* Apply the replay window to both playing and paused titles. An empty title clears the display. */
+bool dash_music_parse_push(const char *payload, size_t len, int64_t now, bool replayed, dash_music_t *out);
 /* Playing and not stale. *elapsed_s (optional) = estimated position now. */
 bool dash_music_active(const dash_music_t *m, int64_t now, uint16_t *elapsed_s);
 /* Something to show on the music page: active, or paused recently. */

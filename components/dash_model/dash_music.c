@@ -127,6 +127,15 @@ bool dash_music_replay_ok(int64_t sent_ts, int64_t now)
     return sent_ts > 0 && age > -60 && age < DASH_MUSIC_REPLAY_S;
 }
 
+bool dash_music_parse_push(const char *payload, size_t len, int64_t now, bool replayed, dash_music_t *out)
+{
+    int64_t sent_ts;
+    if (!dash_music_parse(payload, len, now, out, &sent_ts)) return false;
+    /* updated_at falls back to arrival time for a skewed clock. Only the original
+     * timestamp can tell us whether a retained title is still current. */
+    return !replayed || !out->title[0] || dash_music_replay_ok(sent_ts, now);
+}
+
 bool dash_music_active(const dash_music_t *m, int64_t now, uint16_t *elapsed_s)
 {
     if (!m->playing || !m->updated_at || now < m->updated_at - 60) return false;
