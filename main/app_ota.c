@@ -365,15 +365,22 @@ void app_ota_poll(const char *token, char *scratch, int capacity)
     if (now < next_check || !device_id[0]) return;
     next_check = now + 30000;
     if (app_hex_string(record.job, 32) && record.phase >= 16 && !record.acknowledged) {
-        const char *stage = record.phase == DASH_OTA_SUCCEEDED + 16 ? "succeeded" :
-                            record.phase == DASH_OTA_ROLLED_BACK + 16 ? "rolled_back" : "failed";
-        int result = report(token, stage, record.error, scratch, capacity);
-        if (result == 200 || result == 409) {
-            record.acknowledged = true;
-            save_record();
-        } else { next_check = now + 5000; return; }
+        dash_ota_phase_t saved = (dash_ota_phase_t)(record.phase - 16);
+        dash_ota_phase_t phase = dash_ota_report_phase(saved, !strcmp(record.target, elf_sha), atomic_load(&verified));
+        if (phase != DASH_OTA_VALIDATING) {
+            const char *stage = phase == DASH_OTA_SUCCEEDED ? "succeeded" :
+                                phase == DASH_OTA_ROLLED_BACK ? "rolled_back" : "failed";
+            int result = report(token, stage, phase != saved ? "image_replaced" : record.error, scratch, capacity);
+            if (result == 200 || result == 409) {
+                record.acknowledged = true;
+                save_record();
+            } else if (result == 400) {
+                /* A rejected report must not starve /check or prevent job expiry. */
+                printf("dash: ota report rejected; continuing checks\n");
+            } else { next_check = now + 5000; return; }
+        }
     }
-    if (boot_pending && !atomic_load(&verified) && app_hex_string(record.job, 32)) {
+    if (resolving_boot && boot_pending && !atomic_load(&verified) && app_hex_string(record.job, 32)) {
         char reason[48];
         report(token, "validating", verify_waiting_for(now, reason, sizeof(reason)), scratch, capacity);
     }
