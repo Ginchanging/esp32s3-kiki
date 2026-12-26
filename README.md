@@ -124,6 +124,7 @@ ESP32-S3 N16R8 接入校园网（SYSU-SECURE-2.4G，WPA2-Enterprise PEAP）。�
 | `server/` | hub/agent 程序 `dashd.py`、systemd 单元、`deploy.sh`（`secrets/` 和 `certs/hub.key` 不入库）；`homeassistant/` 和 `mihome.json` 是米家接入 |
 | `campus.py`、`esp.sh` | Mac 上的工具（Windows 上仍可用 `esp.ps1`） |
 | `hardware/carrier/` | 主板和副板共用的嘉立创底板（KiCad 10）。改 `board_spec.py` 后运行 `build.sh` 重新生成 |
+| [`hardware/enclosure/`](hardware/enclosure/) | 单主控杜邦线直连的 R4.1 透明亚克力桌面外壳，含试装 DXF、询价包、三维模型、装配说明与采购清单 |
 
 ## 日常命令（Mac）
 

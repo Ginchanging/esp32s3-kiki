@@ -1,0 +1,7 @@
+# Keep the files in the shop ZIP byte-identical on all platforms.
+cad/*.dxf -text -diff
+cad/*.csv -text whitespace=cr-at-eol
+cad/*.txt -text
+*.blend binary
+*.html linguist-generated=true
+*.pdf binary
